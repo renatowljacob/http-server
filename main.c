@@ -282,12 +282,12 @@ main(void)
     rwlj_debug_print(STRING("Listened to socket"));
     rwlj_eprintfln("Listening on port %d.", DEFAULT_PORT);
 
-    rwljArena_Temp temp_connection_arena = { 0 };
-    rwlj_arena_temp_init(&temp_connection_arena, &connection_arena);
+    rwljArena_Temp temp_connection_arena =
+        rwlj_arena_temp_begin(&connection_arena);
     i32 connection_fd = -1;
     i32 file_fd = -1;
     while (true) {
-        rwlj_arena_temp_free_all(&temp_connection_arena);
+        rwlj_arena_temp_end(temp_connection_arena);
 
         if (file_fd != -1 && close(file_fd) == -1) {
             i32 err = errno;
@@ -497,8 +497,8 @@ main(void)
         if (!rwlj_string_are_equal(exchange.uri.path, STRING("/")) &&
             (exchange.uri.kind == URI_KIND_ORIGIN_FORM ||
              exchange.uri.kind == URI_KIND_ABSOLUTE_FORM)) {
-            rwljArena_Temp temp_arena = { 0 };
-            rwlj_arena_temp_init(&temp_arena, &connection_arena);
+            rwljArena_Temp temp_arena =
+                rwlj_arena_temp_begin(&connection_arena);
 
             // Skip leading directory slash
             rwljString filepath =
@@ -519,7 +519,7 @@ main(void)
                 basename, 0, basename.len - (exchange.file.extension.len + 1)
             );
 
-            rwlj_arena_temp_free_all(&temp_arena);
+            rwlj_arena_temp_end(temp_arena);
 
             exchange.file.os_path =
                 rwlj_cstring_from_string(filepath, &connection_arena);

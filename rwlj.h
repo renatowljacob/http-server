@@ -3,9 +3,6 @@
  *  odin, the raddebugger codebase, vkrajacic's own library excerpt at BSC and
  *  Tsoding.
  *
- *  The functionality revolves around Linux because that's what I use :P
- *  although I intend to extend it to Windows and BSD as well.
- *
  *  Wouldn't recommend using it because it's for my own personal use (and the
  *  code probably sucks too), so use it at your own risk.
  */
@@ -13,43 +10,66 @@
 #ifndef RWLJ_H
 #define RWLJ_H
 
-#include <stdio.h>
+#if !defined(_WIN64) && !defined(__x86_64__) && !defined(__64BIT__)
+#error 32bit is not supported
+#endif
+
+#ifdef __linux__
+#define RWLJ_OS_LINUX 1
+#elif defined(_WIN64)
+#define RWLJ_OS_WINDOWS 1
+#else
+#error This operating system is not supported
+#endif
+
+#ifdef RWLJ_OS_LINUX
+// Linux headers
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
 
-#ifdef __linux__
-
 #include <bits/time.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <memory.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
 #define _GNU_SOURCE
+#elif defined(RWLJ_OS_WINDOWS)
+// Windows headers
+#include <intrin.h>
+#include <malloc.h>
+#include <memory.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <time.h>
 
-#elif defined(_WIN64)
-
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#define WIN32_MEAN_AND_LEAN
+#define VC_EXTRALEAN
+#include <windows.h>
+#undef NOMINMAX
+#undef WIN32_LEAN_AND_MEAN
+#undef WIN32_MEAN_AND_LEAN
+#undef VC_EXTRALEAN
 #endif
 
-#if defined(_WIN64) || defined(__x86_64__) || defined(_M_X64) ||               \
-    defined(__64BIT__) || defined(__powerpc64__) || defined(__ppc64__)
+// TODO: basic Linux/Windows IO and networking
 
-#define RWLJ_ARCH_64_BIT 1
-
-#else
-
-#define RWLJ_ARCH_32_BIT 1
-
-#endif
-
-// TODO: pthreads
+// TODO: pthreads / windows.h (?)
 
 /*
  *
@@ -63,19 +83,30 @@
 
 #if defined(__clang__) || defined(__GNUC__)
 #define RWLJ_PRINTF_ARGS(num) __attribute__((format(printf, num, ((num) + 1))))
+#else
+#define RWLJ_PRINTF_ARGS(num)
 #endif
 
 #define global     static
 #define internal   static
 #define persistent static
+#define read_only  static const
 
 #define rwlj_concat(x, y)  x##y
 #define rwlj_concat_(x, y) x##_##y
 
-#define RWLJ_STDIN  STDIN_FILENO
-#define RWLJ_STDOUT STDOUT_FILENO
-#define RWLJ_STDERR STDERR_FILENO
+#define RWLJ_LINE     __LINE__
+#define RWLJ_FUNCTION __func__
+#define RWLJ_FILE     __FILE__
+#define RWLJ_COUNTER  (__COUNTER__ + 1)
 
+#define rwlj_static_assert_msg(cond, msg) global u8 msg[!!(cond) ? 1 : -1]
+
+#define rwlj_static_assert(cond) rwlj_static_assert_msg(cond, static_assertion)
+
+#define rwlj_panic(msg) rwlj_static_assert_msg(false, msg)
+
+#ifdef RWLJ_OS_LINUX
 typedef int8_t i8;
 typedef int16_t i16;
 typedef int32_t i32;
@@ -84,10 +115,26 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
-#ifdef __SIZEOF_INT128__
-typedef __int128_t i128;
-typedef __uint128_t u128;
+#elif defined(RWLJ_OS_WINDOWS)
+typedef signed __int8 i8;
+typedef unsigned __int8 u8;
+typedef signed __int16 i16;
+typedef unsigned __int16 u16;
+typedef signed __int32 i32;
+typedef unsigned __int32 u32;
+typedef signed __int64 i64;
+typedef unsigned __int64 u64;
 #endif
+
+rwlj_static_assert(sizeof(u8) == sizeof(i8));
+rwlj_static_assert(sizeof(u16) == sizeof(i16));
+rwlj_static_assert(sizeof(u32) == sizeof(i32));
+rwlj_static_assert(sizeof(u64) == sizeof(i64));
+
+rwlj_static_assert(sizeof(u8) == 1);
+rwlj_static_assert(sizeof(u16) == 2);
+rwlj_static_assert(sizeof(u32) == 4);
+rwlj_static_assert(sizeof(u64) == 8);
 
 typedef intptr_t intptr;
 typedef uintptr_t uintptr;
@@ -95,17 +142,19 @@ typedef ptrdiff_t ptrdiff;
 typedef ptrdiff isize;
 typedef size_t usize;
 
+rwlj_static_assert(sizeof(usize) == sizeof(isize));
+
 typedef bool b8;
 typedef i16 b16;
 typedef i32 b32;
 typedef i64 b64;
 typedef isize bsize;
 
-#ifdef __SSE__
-typedef _Float16 f16;
-#endif
 typedef float f32;
 typedef double f64;
+
+rwlj_static_assert(sizeof(f32) == 4);
+rwlj_static_assert(sizeof(f64) == 8);
 
 #define RWLJ_U8_MIN 0u
 #define RWLJ_U8_MAX 0xffu
@@ -127,9 +176,6 @@ typedef double f64;
 #define RWLJ_I64_MIN (-0x7fffffffffffffffll - 1)
 #define RWLJ_I64_MAX 0x7fffffffffffffffll
 
-#define RWLJ_F16_MAX 65504.0
-#define RWLJ_F16_MIN 6.10351562e-5
-
 #define RWLJ_F32_MAX 3.40282347e+38F
 #define RWLJ_F32_MIN 1.17549435e-38F
 
@@ -148,10 +194,32 @@ typedef double f64;
     }){ x })                                                                   \
         .b
 
+#ifdef _MSC_VER
+#define RWLJ_TRAP() __debugbreak()
+#else
 #define RWLJ_TRAP() __builtin_trap()
+#endif
+
+#define rwlj_size_of(x) (isize)(sizeof(x))
+
+#define RWLJ_WORD_SIZE rwlj_size_of(void *)
+
+#define rwlj_size_of_bits(x)      (rwlj_size_of(x) * RWLJ_WORD_SIZE)
+#define rwlj_count_of(a)          (rwlj_size_of(a) / rwlj_size_of(0 [a]))
+#define rwlj_offset_of(T, member) ((isize) & (((T *)0)->member))
+#define rwlj_align_of(T)                                                       \
+    ((isize)rwlj_offset_of(                                                    \
+        struct {                                                               \
+            char c;                                                            \
+            T member;                                                          \
+        },                                                                     \
+        member                                                                 \
+    ))
+#define rwlj_container_of(T, object, member)                                   \
+    (void *)((intptr)(object) - rwlj_offset_of(T, member))
 
 #define rwlj_no_op()     ((void)0)
-#define rwlj_unused(var) ((void)var)
+#define rwlj_unused(var) ((void)rwlj_size_of(var))
 
 #ifdef RWLJ_DISABLE_ASSERT
 #define rwlj_debug_print(...) rwlj_no_op()
@@ -203,41 +271,10 @@ typedef double f64;
     )
 #endif // RWLJ_DISABLE_ASSERT
 
-#define RWLJ_LINE     __LINE__
-#define RWLJ_FUNCTION __func__
-#define RWLJ_FILE     __FILE__
-#define RWLJ_COUNTER  (__COUNTER__ + 1)
-
-#define __rwlj_static_assert(cond, msg)                                        \
-    global u8 rwlj_concat(msg, RWLJ_LINE)[!!(cond) ? 1 : -1]
-
-#define rwlj_static_assert(cond)                                               \
-    __rwlj_static_assert(cond, static_assertion_at_line_)
-
-#define rwlj_panic(msg) __rwlj_static_assert(false, msg)
-
-#define rwlj_size_of(x) (isize)(sizeof(x))
-
-#define RWLJ_WORD_SIZE rwlj_size_of(void *)
-
-#define rwlj_size_of_bits(x)      (rwlj_size_of(x) * RWLJ_WORD_SIZE)
-#define rwlj_count_of(a)          (rwlj_size_of(a) / rwlj_size_of(0 [a]))
-#define rwlj_offset_of(T, member) ((isize) & (((T *)0)->member))
-#define rwlj_align_of(T)                                                       \
-    ((isize)rwlj_offset_of(                                                    \
-        struct {                                                               \
-            char c;                                                            \
-            T member;                                                          \
-        },                                                                     \
-        member                                                                 \
-    ))
-#define rwlj_container_of(T, object, member)                                   \
-    (void *)((intptr)(object) - rwlj_offset_of(T, member))
-
 #define rwlj_bit(n) (1ull << n)
-#define rwlj_kb(n)  (n << 10)
-#define rwlj_mb(n)  (n << 20)
-#define rwlj_gb(n)  (n << 30)
+#define rwlj_kb(n)  (cast(usize) n << 10)
+#define rwlj_mb(n)  (cast(usize) n << 20)
+#define rwlj_gb(n)  (cast(usize) n << 30)
 
 #define rwlj_swap(T, x, y)                                                     \
     do {                                                                       \
@@ -246,12 +283,29 @@ typedef double f64;
         (y) = __temp;                                                          \
     } while (false)
 
-#define rwlj_max(x, y)          (x > y ? x : y)
-#define rwlj_min(x, y)          (x < y ? x : y)
-#define rwlj_clamp(x, min, max) (rwlj_max(rwlj_min(x, max), min))
+#define rwlj_max(x, y)               (x > y ? x : y)
+#define rwlj_min(x, y)               (x < y ? x : y)
+#define rwlj_clamp(x, min, max)      (rwlj_max(rwlj_min(x, max), min))
+#define rwlj_is_between(x, min, max) ((min) <= (x) && (x) <= (max))
+
+#define GENERIC_RANGE(T, name)                                                 \
+    typedef struct rwlj_concat_(rwljRange, name) {                             \
+        T min;                                                                 \
+        T max;                                                                 \
+    } rwlj_concat_(rwljRange, name)
+GENERIC_RANGE(u8, U8);
+GENERIC_RANGE(u16, U16);
+GENERIC_RANGE(u32, U32);
+GENERIC_RANGE(u64, U64);
+GENERIC_RANGE(usize, Usize);
+GENERIC_RANGE(i8, I8);
+GENERIC_RANGE(i16, I16);
+GENERIC_RANGE(i32, I32);
+GENERIC_RANGE(i64, I64);
+GENERIC_RANGE(isize, Isize);
 
 #define rwlj_align_pow2(x, align) (((x) + (align) - 1) & (~((align) - 1)))
-#define rwlj_is_pow2(x)           (((x) & ((x) - 1)) == 0)
+#define rwlj_is_pow2(x)           ((x) && ((x) & ((x) - 1)) == 0)
 
 #define rwlj_is_space(c)                                                       \
     (c == ' ' || c == '\f' || c == '\n' || c == '\r' || c == '\t' || c == '\v')
@@ -266,17 +320,6 @@ typedef double f64;
     (rwlj_is_digit(c) || (rwlj_to_upper(c) >= 'A' && rwlj_to_upper(c) <= 'F'))
 
 /*
- *  Memory
- */
-
-#define rwlj_memory_compare(a, b, size)  memcmp(a, b, size)
-#define rwlj_memory_copy(dst, src, size) memcpy(dst, src, size)
-#define rwlj_memory_move(dst, src, size) memmove(dst, src, size)
-#define rwlj_memory_set(mem, byte, size) memset(mem, byte, size)
-void *rwlj_memory_swap(void *a, void *b, usize size);
-#define rwlj_memory_zero(mem, size) rwlj_memory_set(mem, 0, size)
-
-/*
  *  Math
  */
 
@@ -288,10 +331,6 @@ void *rwlj_memory_swap(void *a, void *b, usize size);
 #define rwlj_round(x)                                                          \
     (x >= 0.0f ? rwlj_ceil((x) - 0.5f) : rwlj_floor((x) + 0.5f))
 
-#define RWLJ_F16_SHIFT (16 - 6)
-#define RWLJ_F16_MASK  0x1fll
-#define RWLJ_F16_BIAS  0xfll
-
 #define RWLJ_F32_SHIFT (32 - 9)
 #define RWLJ_F32_MASK  0xffll
 #define RWLJ_F32_BIAS  0x7fll
@@ -299,9 +338,6 @@ void *rwlj_memory_swap(void *a, void *b, usize size);
 #define RWLJ_F64_SHIFT (64 - 12)
 #define RWLJ_F64_MASK  0x7ffll
 #define RWLJ_F64_BIAS  0x3ffll
-
-#define RWLJ_NAN      (.0 / .0)
-#define RWLJ_INFINITY (.1 / .0)
 
 enum rwljFloat_Class {
     RWLJ_FLOAT_CLASS_NORMAL,
@@ -315,6 +351,120 @@ bsize rwlj_is_inf(f64 f);
 bool rwlj_is_nan(f64 f);
 bool rwlj_is_subnormal(f64 f);
 rwljFloat_Class rwlj_classify(f64 f);
+
+/*
+ *  Memory
+ */
+
+#define rwlj_memory_compare(a, b, size)  memcmp(a, b, size)
+#define rwlj_memory_copy(dst, src, size) memcpy(dst, src, size)
+#define rwlj_memory_move(dst, src, size) memmove(dst, src, size)
+#define rwlj_memory_set(mem, byte, size) memset(mem, byte, size)
+void *rwlj_memory_swap(void *a, void *b, usize size);
+#define rwlj_memory_zero(mem, size) rwlj_memory_set(mem, 0, size)
+
+/*
+ *  Atomics
+ */
+
+#define rwljAtomic _Atomic
+
+enum rwljMemoryOrder {
+    RWLJ_MEMORY_ORDER_RELAXED = memory_order_relaxed,
+    RWLJ_MEMORY_ORDER_CONSUME = memory_order_consume,
+    RWLJ_MEMORY_ORDER_ACQUIRE = memory_order_acquire,
+    RWLJ_MEMORY_ORDER_RELEASE = memory_order_release,
+    RWLJ_MEMORY_ORDER_ACQUIRE_RELEASE = memory_order_acq_rel,
+    RWLJ_MEMORY_ORDER_SEQUENTIALLY_CONSISTENT = memory_order_seq_cst,
+};
+typedef i32 rwljMemoryOrder;
+
+#define rwlj_atomic_init(atomic, desired) atomic_init(atomic, desired)
+
+#define rwlj_atomic_is_lock_free(atomic) atomic_is_lock_free(atomic)
+
+#define rwlj_atomic_store(atomic, desired) atomic_store(atomic, desired)
+#define rwlj_atomic_store_explicit(atomic, desired, order)                     \
+    atomic_store_explicit(atomic, desired, order)
+
+#define rwlj_atomic_load(atomic) atomic_load(atomic)
+#define rwlj_atomic_load_explicit(atomic, order)                               \
+    atomic_load_explicit(atomic, order)
+
+#define rwlj_atomic_add(atomic, var) atomic_fetch_add(atomic, var)
+#define rwlj_atomic_add_explicit(atomic, var, order)                           \
+    atomic_fetch_add_explicit(atomic, var, order)
+
+#define rwlj_atomic_sub(atomic, var) atomic_fetch_sub(atomic, var)
+#define rwlj_atomic_sub_explicit(atomic, var, order)                           \
+    atomic_fetch_sub_explicit(atomic, var, order)
+
+#define rwlj_atomic_and(atomic, var) atomic_fetch_and(atomic, var)
+#define rwlj_atomic_and_explicit(atomic, var, order)                           \
+    atomic_fetch_and_explicit(atomic, var, order)
+
+#define rwlj_atomic_or(atomic, var) atomic_fetch_or(atomic, var)
+#define rwlj_atomic_or_explicit(atomic, var, order)                            \
+    atomic_fetch_or_explicit(atomic, var, order)
+
+#define rwlj_atomic_xor(atomic, var) atomic_fetch_xor(atomic, var)
+#define rwlj_atomic_xor_explicit(atomic, var, order)                           \
+    atomic_fetch_xor_explicit(atomic, var, order)
+
+#define rwlj_atomic_exchange(atomic, desired) atomic_exchange(atomic, desired)
+#define rwlj_atomic_exchange_explicit(atomic, desired, order)                  \
+    atomic_exchange_explicit(atomic, desired, order)
+
+#define rwlj_atomic_compare_exchange_strong(atomic, expected, desired)         \
+    atomic_compare_exchange_strong(atomic, expected)
+#define rwlj_atomic_compare_exchange_strong_explicit(                          \
+    atomic, expected, desired, order_success, order_fail                       \
+)                                                                              \
+    atomic_compare_exchange_strong_explicit(                                   \
+        atomic, expected, order_success, order_fail                            \
+    )
+
+#define rwlj_atomic_compare_exchange_weak(atomic, expected, desired)           \
+    atomic_compare_exchange_weak(atomic, expected)
+#define rwlj_atomic_compare_exchange_weak_explicit(                            \
+    atomic, expected, desired, order_success, order_fail                       \
+)                                                                              \
+    atomic_compare_exchange_weak_explicit(                                     \
+        atomic, expected, order_success, order_fail                            \
+    )
+
+#define rwlj_atomic_thread_fence(order) atomic_thread_fence(order)
+
+#define rwlj_atomic_signal_fence(order) atomic_signal_fence(order)
+
+/*
+ *  Virtual Memory Allocation
+ */
+
+usize rwlj_virtual_memory_page_size(void);
+void *rwlj_virtual_memory_reserve(usize size);
+void *rwlj_virtual_memory_commit(void *mem, usize size);
+void rwlj_virtual_memory_decommit(void *mem, usize size);
+void rwlj_virtual_memory_free(void *mem, usize size);
+
+typedef struct rwljMemory_Buffer {
+    usize total_size;
+    usize reserve_size;
+    usize commit_size;
+    usize committed;
+    usize used;
+    struct rwljMemory_Buffer *prev;
+} rwljMemory_Buffer;
+#define RWLJ_MEMORY_BUFFER_HEADER rwlj_size_of(rwljMemory_Buffer)
+
+rwljMemory_Buffer *
+rwlj_memory_buffer_new(usize reserve_size, usize commit_size, usize alignment);
+void *
+rwlj_memory_buffer_alloc(rwljMemory_Buffer *m, usize size, usize alignment);
+void rwlj_memory_buffer_free(rwljMemory_Buffer *m);
+
+// TODO: Allocator interface and heap_allocator (the mallocs in file_open and
+// file_delete are kinda ugly)
 
 /*
  *  Memory Allocators
@@ -332,23 +482,48 @@ enum rwljArena_Kind {
 typedef isize rwljArena_Kind;
 
 typedef struct rwljArena {
-    u8 *backing_buf;
-    usize total_size;
-    usize allocated_size;
     rwljArena_Kind kind;
+    rwljMemory_Buffer *buf;
+    usize min_reserve;
+    usize min_commit;
+    usize total_used;
 } rwljArena;
 
-void
-rwlj_arena_init(rwljArena *arena, void *mem, usize size, rwljArena_Kind kind);
+// TODO: Tweak these values later
+#define RWLJ_DEFAULT_ARENA_STATIC_RESERVE_SIZE  rwlj_gb(1)
+#define RWLJ_DEFAULT_ARENA_STATIC_COMMIT_SIZE   rwlj_mb(2)
+#define RWLJ_DEFAULT_ARENA_GROWING_RESERVE_SIZE rwlj_mb(8)
+#define RWLJ_DEFAULT_ARENA_GROWING_COMMIT_SIZE  rwlj_mb(2)
 
-#define rwlj_arena_init_static(arena, size)                                    \
-    rwlj_arena_init(arena, NULL, size, RWLJ_ARENA_STATIC)
+void __rwlj_arena_init_aligned(
+    rwljArena *arena,
+    rwljArena_Kind kind,
+    usize reserve_size,
+    usize commit_size,
+    void *backing_buf,
+    usize alignment
+);
 
-#define rwlj_arena_init_growing(arena, size)                                   \
-    rwlj_arena_init(arena, NULL, size, RWLJ_ARENA_GROWING)
+#define __rwlj_arena_init(arena, kind, reserve_size, commit_size, backing_buf) \
+    __rwlj_arena_init_aligned(                                                 \
+        arena,                                                                 \
+        kind,                                                                  \
+        reserve_size,                                                          \
+        commit_size,                                                           \
+        backing_buf,                                                           \
+        RWLJ_DEFAULT_ALIGNMENT                                                 \
+    )
 
-#define rwlj_arena_init_from_buffer(arena, backing_buf, size)                  \
-    rwlj_arena_init(arena, backing_buf, size, RWLJ_ARENA_BUFFER)
+#define rwlj_arena_init(arena, kind) __rwlj_arena_init(arena, kind, 0, 0, 0)
+
+#define rwlj_arena_init_static(arena, total_size)                              \
+    __rwlj_arena_init(arena, RWLJ_ARENA_STATIC, total_size, 0, 0)
+
+#define rwlj_arena_init_growing(arena, total_size)                             \
+    __rwlj_arena_init(arena, RWLJ_ARENA_GROWING, total_size, 0, 0)
+
+#define rwlj_arena_init_from_buffer(arena, buf, total_size)                    \
+    __rwlj_arena_init(arena, RWLJ_ARENA_BUFFER, total_size, 0, buf)
 
 void *rwlj_arena_alloc_aligned(rwljArena *arena, usize size, usize alignment);
 #define rwlj_arena_alloc(arena, size)                                          \
@@ -371,11 +546,13 @@ void rwlj_arena_destroy(rwljArena *arena);
 
 typedef struct rwljArena_Temp {
     rwljArena *arena;
-    usize allocated_size;
+    rwljMemory_Buffer *buf;
+    usize used;
+    usize total_used;
 } rwljArena_Temp;
 
-void rwlj_arena_temp_init(rwljArena_Temp *arena_temp, rwljArena *arena);
-void rwlj_arena_temp_free_all(rwljArena_Temp *arena_temp);
+rwljArena_Temp rwlj_arena_temp_begin(rwljArena *arena);
+void rwlj_arena_temp_end(rwljArena_Temp arena_temp);
 
 /*
  *  Data Structures
@@ -402,21 +579,17 @@ typedef isize rwljArray_Kind;
         T *data;                                                               \
         isize len;                                                             \
     } rwlj_concat_(rwljSlice, name)
-
 GENERIC_ARRAY(char, Char);
 GENERIC_ARRAY(i8, I8);
 GENERIC_ARRAY(i16, I16);
 GENERIC_ARRAY(i32, I32);
 GENERIC_ARRAY(i64, I64);
 GENERIC_ARRAY(isize, Isize);
-GENERIC_ARRAY(i128, I128);
 GENERIC_ARRAY(u8, U8);
 GENERIC_ARRAY(u16, U16);
 GENERIC_ARRAY(u32, U32);
 GENERIC_ARRAY(u64, U64);
 GENERIC_ARRAY(usize, Usize);
-GENERIC_ARRAY(u128, U128);
-GENERIC_ARRAY(f16, F16);
 GENERIC_ARRAY(f32, F32);
 GENERIC_ARRAY(f64, F64);
 GENERIC_ARRAY(bool, Bool);
@@ -427,12 +600,11 @@ GENERIC_ARRAY(b64, B64);
 GENERIC_ARRAY(bsize, Bsize);
 GENERIC_ARRAY(void, Void);
 
-#define rwlj_slice(ptr, start, end)                                            \
+#define rwlj_slice_from_ptr(ptr, start, end)                                   \
     { &(ptr)[start], rwlj_max((end) - (start), 0) }
-#define rwlj_slice_from_array(array) rwlj_slice(array, 0, rwlj_count_of(array))
-#define rwlj_slice_from_buf(buf)     rwlj_slice_from_array(buf)
-
-#define rwlj_slice_unpack(slice) (slice)->data, (slice)->len
+#define rwlj_slice(slice, start, end)                                          \
+    rwlj_slice_from_ptr((slice)->data, (start), (end))
+#define rwlj_slice_from_buf(buf) rwlj_slice_from_ptr(buf, 0, rwlj_count_of(buf))
 
 #define rwlj_slice_get(slice, index)                                           \
     (index >= 0 && index < (slice)->len ? (slice)->data[index] : 0)
@@ -606,29 +778,6 @@ void rwlj_insertion_sort(
 );
 
 /*
- *  Time
- */
-
-typedef long rwljDuration;
-typedef long rwljTime;
-
-#define RWLJ_TIME_NANOSECOND  (1ll)
-#define RWLJ_TIME_MICROSECOND (1ll * 1000ll)
-#define RWLJ_TIME_MILLISECOND (1000ll * 1000ll)
-#define RWLJ_TIME_SECOND      (1000000ll * 1000ll)
-#define RWLJ_TIME_MINUTE      (1000000000ll * 60ll)
-#define RWLJ_TIME_HOUR        (60000000000ll * 60ll)
-#define RWLJ_TIME_DAY         (3600000000000ll * 24ll)
-
-rwljTime rwlj_time_now(void);
-rwljDuration rwlj_time_diff(rwljTime t1, rwljTime t2);
-rwljDuration rwlj_time_since(rwljTime time);
-i64 rwlj_time_unix_now(void);
-i64 rwlj_time_unix_diff(i64 t1, i64 t2);
-i64 rwlj_time_unix_since(i64 time);
-rwljDuration rwlj_time_sleep(rwljDuration time);
-
-/*
  *  Strings
  */
 
@@ -636,8 +785,12 @@ typedef struct rwljString {
     char *data;
     isize len;
 } rwljString;
-
+typedef struct rwljString16 {
+    u16 *data;
+    isize len;
+} rwljString16;
 GENERIC_ARRAY(rwljString, String);
+GENERIC_ARRAY(rwljString16, String16);
 
 #define STRING(string) cast(rwljString){ string, rwlj_size_of(string) - 1 }
 
@@ -646,13 +799,123 @@ GENERIC_ARRAY(rwljString, String);
     {                                                                          \
         cast(char *) & (ptr)[start], rwlj_max((end) - (start), 0)              \
     }
-
-#define rwlj_string(str, start, end) rwlj_string_from_ptr(str.data, start, end)
-
+#define rwlj_string(str, start, end)  rwlj_string_from_ptr(str.data, start, end)
 #define rwlj_string_from_slice(slice) rwlj_string(slice, 0, (slice)->len)
 
-// rwljString procedures
-isize __rwlj_string_compare(rwljString a, rwljString b, bool sensitive);
+/*
+ *  UTF-8
+ */
+
+typedef i32 rwljRune;
+GENERIC_ARRAY(rwljRune, Rune);
+
+#define RWLJ_RUNE_INVALID 0xFFFD
+#define RWLJ_RUNE_MAX     0x10FFFF
+
+// Maximum character representation per byte
+#define RWLJ_UTF8_1BYTE_MAX (rwlj_bit(7) - 1)
+#define RWLJ_UTF8_2BYTE_MAX (rwlj_bit(11) - 1)
+#define RWLJ_UTF8_3BYTE_MAX (rwlj_bit(16) - 1)
+#define RWLJ_UTF8_4BYTE_MAX RWLJ_RUNE_MAX
+
+// Lower bits masks
+#define RWLJ_UTF8_MASKL2  0x1F
+#define RWLJ_UTF8_MASKL3  0x0F
+#define RWLJ_UTF8_MASKL4  0x07
+#define RWLJ_UTF8_MASKLCB 0x3F
+
+// Higher bits masks
+#define RWLJ_UTF8_MASKH2  0xC0
+#define RWLJ_UTF8_MASKH3  0xE0
+#define RWLJ_UTF8_MASKH4  0xF0
+#define RWLJ_UTF8_MASKHCB 0x80
+
+// Continuation bytes range
+#define RWLJ_UTF8_CBLO 0x80
+#define RWLJ_UTF8_CBHI 0xBF
+
+// Surrogates range
+// High-half
+#define RWLJ_UTF16_SHILO 0xD800
+#define RWLJ_UTF16_SHIHI 0xDBFF
+
+// Low-half
+#define RWLJ_UTF16_SLOLO 0xDC00
+#define RWLJ_UTF16_SLOHI 0xDFFF
+
+// Maximum character representation per byte
+#define RWLJ_UTF16_2BYTE_MAX 0x010000
+#define RWLJ_UTF16_4BYTE_MAX RWLJ_RUNE_MAX
+
+#define RWLJ_UTF16_MASK 0x03FF
+
+bool rwlj_unicode_is_surrogate(rwljRune rune);
+
+bsize rwlj_utf8_rune_len(rwljRune rune);
+isize rwlj_utf8_encode_rune(rwljSlice_U8 buf, rwljRune rune);
+isize rwlj_utf8_decode_rune(rwljSlice_U8 s, rwljRune *rune);
+isize rwlj_utf8_encode(rwljSlice_U8 dst, rwljSlice_Rune src);
+isize rwlj_utf8_decode(rwljSlice_Rune dst, rwljSlice_U8 src);
+bool rwlj_utf8_validate(rwljSlice_U8 s);
+
+bsize rwlj_utf16_rune_len(rwljRune rune);
+isize rwlj_utf16_encode_rune(rwljSlice_U16 buf, rwljRune rune);
+isize rwlj_utf16_decode_rune(rwljSlice_U16 s, rwljRune *rune);
+isize rwlj_utf16_encode(rwljSlice_U16 dst, rwljSlice_Rune src);
+isize rwlj_utf16_decode(rwljSlice_Rune dst, rwljSlice_U16 src);
+bool rwlj_utf16_validate(rwljSlice_U16 s);
+
+isize rwlj_utf8_from_utf16(rwljSlice_U8 dst, rwljSlice_U16 src);
+isize rwlj_utf16_from_utf8(rwljSlice_U16 dst, rwljSlice_U8 src);
+
+/*
+ *  IO
+ */
+
+enum rwljFile_Flags {
+    RWLJ_FILE_WRITE = rwlj_bit(0),
+    RWLJ_FILE_READ = rwlj_bit(1),
+    RWLJ_FILE_APPEND = rwlj_bit(2),
+    RWLJ_FILE_CREATE = rwlj_bit(3),      // open file, create if non-existent
+    RWLJ_FILE_EXCL = rwlj_bit(4),        // create new file, errs if exists
+    RWLJ_FILE_TRUNC = rwlj_bit(5),       // truncate existing
+    RWLJ_FILE_INHERITABLE = rwlj_bit(6), // inheritable by child processes
+};
+typedef usize rwljFile_Flags;
+
+typedef union rwljFile_Descriptor {
+    void *p;
+    uintptr u;
+    intptr i;
+} rwljFile_Descriptor;
+
+typedef struct rwljFile {
+    rwljFile_Descriptor handle;
+} rwljFile;
+
+enum rwljFile_Standard {
+    RWLJ_STDIN,
+    RWLJ_STDOUT,
+    RWLJ_STDERR,
+    RWLJ_FILE_STANDARD_COUNT,
+};
+typedef isize rwljFile_Standard;
+
+rwljFile __rwlj_file_standard[RWLJ_FILE_STANDARD_COUNT] = { 0 };
+bool __rwlj_file_standard_is_set = false;
+
+rwljFile *rwlj_get_file_standard(rwljFile_Standard std);
+rwljFile rwlj_file_open(rwljString path, rwljFile_Flags flags);
+isize rwlj_file_write(rwljFile file, rwljSlice_U8 slice);
+isize rwlj_file_read(rwljFile file, rwljSlice_U8 slice);
+void rwlj_file_close(rwljFile file);
+bool rwlj_file_delete(rwljString path);
+
+/*
+ *  rwljString procedures
+ */
+
+bsize __rwlj_string_compare(rwljString a, rwljString b, bool sensitive);
 #define rwlj_string_compare(a, b)             __rwlj_string_compare(a, b, true)
 #define rwlj_string_compare_insensitive(a, b) __rwlj_string_compare(a, b, false)
 
@@ -721,16 +984,14 @@ internal isize __rwlj_bprintf_va(
 isize rwlj_bprintf(rwljSlice_U8 buf, const char *fmt, ...);
 isize rwlj_bprintfln(rwljSlice_U8 buf, const char *fmt, ...);
 
-typedef i32 rwljFile_Descriptor;
-
 internal isize __rwlj_fprintf_va(
-    rwljFile_Descriptor fd,
+    rwljFile file,
     bool has_new_line,
     char const *fmt,
     va_list ap
 );
-isize rwlj_fprintf(rwljFile_Descriptor fd, char const *fmt, ...);
-isize rwlj_fprintfln(rwljFile_Descriptor fd, char const *fmt, ...);
+isize rwlj_fprintf(rwljFile file, char const *fmt, ...);
+isize rwlj_fprintfln(rwljFile file, char const *fmt, ...);
 isize rwlj_printf(char const *fmt, ...);
 isize rwlj_printfln(char const *fmt, ...);
 isize rwlj_eprintf(char const *fmt, ...);
@@ -738,8 +999,8 @@ isize rwlj_eprintfln(char const *fmt, ...);
 
 isize rwlj_bprint(rwljSlice_U8 buf, rwljString s);
 isize rwlj_bprintln(rwljSlice_U8 buf, rwljString s);
-isize rwlj_fprint(rwljFile_Descriptor fd, rwljString s);
-isize rwlj_fprintln(rwljFile_Descriptor fd, rwljString s);
+isize rwlj_fprint(rwljFile file, rwljString s);
+isize rwlj_fprintln(rwljFile file, rwljString s);
 isize rwlj_print(rwljString s);
 isize rwlj_println(rwljString s);
 isize rwlj_eprint(rwljString s);
@@ -775,6 +1036,33 @@ rwljString rwlj_sbprintf(rwljString_Builder *sb, char const *fmt, ...);
 rwljString rwlj_sbprintfln(rwljString_Builder *sb, char const *fmt, ...);
 rwljString rwlj_sbprint(rwljString_Builder *sb, rwljString s);
 rwljString rwlj_sbprintln(rwljString_Builder *sb, rwljString s);
+
+/*
+ *  Time
+ */
+
+typedef i64 rwljDuration;
+typedef i64 rwljTime;
+
+#define RWLJ_TIME_NANOSECOND  (1ll)
+#define RWLJ_TIME_MICROSECOND (1ll * 1000ll)
+#define RWLJ_TIME_MILLISECOND (1000ll * 1000ll)
+#define RWLJ_TIME_SECOND      (1000000ll * 1000ll)
+#define RWLJ_TIME_MINUTE      (1000000000ll * 60ll)
+#define RWLJ_TIME_HOUR        (60000000000ll * 60ll)
+#define RWLJ_TIME_DAY         (3600000000000ll * 24ll)
+
+rwljTime rwlj_time_now(void);
+rwljDuration rwlj_time_diff(rwljTime t1, rwljTime t2);
+rwljDuration rwlj_time_since(rwljTime time);
+i64 rwlj_time_unix_now(void);
+i64 rwlj_time_unix_diff(i64 t1, i64 t2);
+i64 rwlj_time_unix_since(i64 time);
+rwljDuration rwlj_time_sleep(rwljDuration time);
+
+/*
+ *  Platform-specific
+ */
 
 #endif // RWLJ_H
 
@@ -976,62 +1264,321 @@ rwlj_insertion_sort(void *data, isize len, isize size, rwljCompare_Proc proc)
 }
 
 /*
+ *  Virtual Memory Allocation
+ */
+
+#ifdef RWLJ_OS_LINUX
+usize
+rwlj_virtual_memory_page_size(void)
+{
+    isize page_size = sysconf(_SC_PAGESIZE);
+    rwlj_assert(page_size > 0 && rwlj_is_pow2(page_size));
+
+    return cast(usize) page_size;
+}
+
+void *
+rwlj_virtual_memory_reserve(usize size)
+{
+    void *allocation =
+        mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    rwlj_assert(
+        allocation != NULL &&
+        rwlj_align_pow2(cast(intptr) allocation, RWLJ_DEFAULT_ALIGNMENT)
+    );
+
+    return allocation;
+}
+
+void *
+rwlj_virtual_memory_commit(void *mem, usize size)
+{
+    rwlj_assert(
+        mem != NULL && rwlj_align_pow2(cast(intptr) mem, RWLJ_DEFAULT_ALIGNMENT)
+    );
+    mprotect(mem, size, PROT_READ | PROT_WRITE);
+
+    return mem;
+}
+
+void
+rwlj_virtual_memory_decommit(void *mem, usize size)
+{
+    mprotect(mem, size, PROT_NONE);
+
+    // NOTE: Revisit (MADV_FREE||MADV_DONTNEET) in the future
+    // If I keep using only arenas, dontneed is fine
+    madvise(mem, size, MADV_FREE);
+}
+
+void
+rwlj_virtual_memory_free(void *mem, usize size)
+{
+    munmap(mem, size);
+}
+#elif defined(RWLJ_OS_WINDOWS)
+usize
+rwlj_virtual_memory_page_size(void)
+{
+    SYSTEM_INFO sysinfo = { 0 };
+    GetSystemInfo(&sysinfo);
+    usize page_size = sysinfo.dwPageSize;
+    rwlj_assert(page_size > 0 && rwlj_is_pow2(page_size));
+
+    return page_size;
+}
+
+void *
+rwlj_virtual_memory_reserve(usize size)
+{
+    void *allocation = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+    rwlj_assert(
+        allocation != NULL &&
+        rwlj_align_pow2(cast(intptr) allocation, RWLJ_DEFAULT_ALIGNMENT)
+    );
+
+    return allocation;
+}
+
+void *
+rwlj_virtual_memory_commit(void *mem, usize size)
+{
+    void *allocation = VirtualAlloc(mem, size, MEM_COMMIT, PAGE_READWRITE);
+    rwlj_assert(
+        allocation != NULL &&
+        rwlj_align_pow2(cast(intptr) allocation, RWLJ_DEFAULT_ALIGNMENT)
+    );
+
+    return allocation;
+}
+
+void
+rwlj_virtual_memory_decommit(void *mem, usize size)
+{
+    VirtualFree(mem, size, MEM_DECOMMIT);
+}
+
+void
+rwlj_virtual_memory_free(void *mem, usize size)
+{
+    rwlj_unused(size);
+    VirtualFree(mem, 0, MEM_RELEASE);
+}
+#endif // RWLJ_OS_LINUX
+
+rwljMemory_Buffer *
+rwlj_memory_buffer_new(usize reserve_size, usize commit_size, usize alignment)
+{
+    rwlj_assert(reserve_size != 0 && commit_size != 0);
+    rwlj_assert(alignment <= commit_size);
+
+    usize page_size = rwlj_virtual_memory_page_size();
+    reserve_size =
+        rwlj_max(rwlj_align_pow2(reserve_size, page_size), page_size);
+    commit_size =
+        rwlj_min(rwlj_align_pow2(commit_size, page_size), reserve_size);
+
+    usize total_size =
+        reserve_size +
+        cast(usize) rwlj_align_pow2(RWLJ_MEMORY_BUFFER_HEADER, alignment);
+
+    void *mem = rwlj_virtual_memory_reserve(total_size);
+    rwlj_virtual_memory_commit(mem, commit_size);
+
+    rwljMemory_Buffer *buf = mem;
+    buf->total_size = total_size;
+    buf->reserve_size = reserve_size;
+    buf->commit_size = commit_size;
+    buf->committed = buf->commit_size;
+    buf->used =
+        cast(usize) rwlj_align_pow2(RWLJ_MEMORY_BUFFER_HEADER, alignment);
+
+    return buf;
+}
+
+void
+rwlj_memory_buffer_free(rwljMemory_Buffer *m)
+{
+    if (m != NULL) {
+        rwlj_virtual_memory_free(m, m->total_size);
+    }
+}
+
+void *
+rwlj_memory_buffer_alloc(rwljMemory_Buffer *m, usize size, usize alignment)
+{
+    rwlj_assert(m != NULL);
+
+    if (size == 0) {
+        return NULL;
+    }
+
+    u8 *mem = cast(u8 *) m;
+    usize offset = rwlj_align_pow2(m->used, alignment);
+    usize new_offset = offset + size;
+    if (new_offset > m->reserve_size) {
+        return NULL;
+    }
+
+    if (new_offset > m->committed) {
+        usize commit_size = rwlj_min(
+            rwlj_align_pow2(size, m->commit_size),
+            m->reserve_size - m->committed
+        );
+        if (commit_size) {
+            rwlj_virtual_memory_commit(&mem[m->committed], commit_size);
+            m->committed += commit_size;
+        }
+    }
+    m->used = new_offset;
+
+    return &mem[offset];
+}
+
+/*
  *  Memory Allocators
  */
 
 /* arena */
 
 void
-rwlj_arena_init(
+__rwlj_arena_init_aligned(
     rwljArena *arena,
+    rwljArena_Kind kind,
+    usize reserve_size,
+    usize commit_size,
     void *backing_buf,
-    usize size,
-    rwljArena_Kind kind
+    usize alignment
 )
 {
-    arena->allocated_size = 0;
-    arena->kind = kind;
+    rwlj_assert(arena != NULL);
+    rwlj_assert(commit_size == 0 || alignment <= commit_size);
 
-    switch (cast(enum rwljArena_Kind) arena->kind) {
-    case RWLJ_ARENA_STATIC:
-        arena->total_size = size != 0 ? size : rwlj_kb(1);
-        arena->backing_buf = malloc(arena->total_size);
-        break;
-    case RWLJ_ARENA_GROWING:
-        arena->total_size = size != 0 ? size : rwlj_kb(8);
-        arena->backing_buf = mmap(
-            NULL,
-            arena->total_size,
-            PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANON,
-            -1,
-            0
-        );
-        break;
-    case RWLJ_ARENA_BUFFER:
-        arena->total_size = size;
-        arena->backing_buf = backing_buf;
+    switch (cast(enum rwljArena_Kind) kind) {
+    default: {
+        rwlj_assert_fail("invalid Arena_Kind: %ld", kind);
+    }
+    case RWLJ_ARENA_STATIC: {
+        if (reserve_size == 0) {
+            reserve_size = RWLJ_DEFAULT_ARENA_STATIC_RESERVE_SIZE;
+        }
+        if (commit_size == 0) {
+            commit_size = RWLJ_DEFAULT_ARENA_STATIC_COMMIT_SIZE;
+        }
+
+        arena->kind = kind;
+        arena->buf =
+            rwlj_memory_buffer_new(reserve_size, commit_size, alignment);
+        arena->min_commit = arena->buf->commit_size;
+        arena->total_used = arena->buf->used;
+        arena->min_reserve = arena->buf->reserve_size;
+
         break;
     }
-    rwlj_assert(arena->backing_buf != NULL);
+    case RWLJ_ARENA_GROWING: {
+        if (reserve_size == 0) {
+            reserve_size = RWLJ_DEFAULT_ARENA_GROWING_RESERVE_SIZE;
+        }
+        if (commit_size == 0) {
+            commit_size = RWLJ_DEFAULT_ARENA_GROWING_COMMIT_SIZE;
+        }
+
+        arena->kind = kind;
+        arena->buf =
+            rwlj_memory_buffer_new(reserve_size, commit_size, alignment);
+        arena->min_commit = arena->buf->commit_size;
+        arena->total_used = arena->buf->used;
+        arena->min_reserve = arena->buf->reserve_size;
+
+        break;
+    }
+    case RWLJ_ARENA_BUFFER: {
+        rwlj_assert(backing_buf != NULL);
+
+        arena->kind = kind;
+        arena->buf = backing_buf;
+        arena->buf->used = arena->total_used = RWLJ_MEMORY_BUFFER_HEADER;
+        arena->buf->reserve_size = arena->min_reserve = reserve_size;
+        arena->buf->commit_size = arena->min_commit = reserve_size;
+        arena->buf->committed = arena->min_commit;
+        arena->buf->prev = NULL;
+
+        break;
+    }
+    }
 }
 
 void *
 rwlj_arena_alloc_aligned(rwljArena *arena, usize size, usize alignment)
 {
+    rwlj_assert(arena != NULL);
+    rwlj_assert(alignment <= arena->min_commit);
+
     if (size == 0) {
         return NULL;
     }
 
-    usize allocation_size = rwlj_align_pow2(size, alignment);
-    usize allocation_offset = arena->allocated_size + allocation_size;
-    if (allocation_offset > arena->total_size) {
-        return NULL;
-    }
+    usize used = arena->buf->used;
+    void *allocation = rwlj_memory_buffer_alloc(arena->buf, size, alignment);
+    switch (cast(enum rwljArena_Kind) arena->kind) {
+    default: {
+        rwlj_assert_fail("Invalid rwljArena_Kind");
 
-    void *allocation = &arena->backing_buf[arena->allocated_size];
-    rwlj_memory_zero(allocation, allocation_size);
-    arena->allocated_size = allocation_offset;
+        break;
+    }
+    case RWLJ_ARENA_STATIC: {
+        if (allocation != NULL) {
+            arena->total_used = arena->buf->used;
+        }
+
+        break;
+    }
+    case RWLJ_ARENA_GROWING: {
+        if (allocation == NULL) {
+            usize reserve_size = arena->min_reserve;
+            usize commit_size = arena->min_commit;
+            usize page_size = rwlj_virtual_memory_page_size();
+            if (size > reserve_size) {
+                reserve_size = rwlj_align_pow2(
+                    size + RWLJ_MEMORY_BUFFER_HEADER, page_size
+                );
+                commit_size = reserve_size;
+            } else if (size > commit_size) {
+                commit_size = rwlj_align_pow2(size, page_size);
+            }
+
+            rwljMemory_Buffer *new_mem_block =
+                rwlj_memory_buffer_new(reserve_size, commit_size, alignment);
+            if (new_mem_block == NULL) {
+                break;
+            }
+            new_mem_block->prev = arena->buf;
+            arena->buf = new_mem_block;
+
+            allocation = rwlj_memory_buffer_alloc(arena->buf, size, alignment);
+            if (allocation == NULL) {
+                break;
+            }
+            used = arena->buf->used;
+        } else {
+            if (used > arena->buf->used) {
+                used = used - arena->buf->used;
+            } else {
+                used = arena->buf->used - used;
+            }
+        }
+        arena->total_used += used;
+
+        break;
+    }
+    case RWLJ_ARENA_BUFFER: {
+        if (allocation != NULL) {
+            arena->total_used = arena->buf->used;
+        }
+
+        break;
+    }
+    }
 
     return allocation;
 }
@@ -1045,23 +1592,51 @@ rwlj_arena_resize_aligned(
     usize alignment
 )
 {
-    u8 *old_mem = old_memory;
-    if (old_mem == NULL || old_size == 0) {
+    rwlj_assert(arena != NULL);
+    rwlj_assert(alignment <= arena->min_commit);
+
+    if (old_memory == NULL || old_size == 0) {
         return rwlj_arena_alloc_aligned(arena, new_size, alignment);
     }
 
-    // Out of bounds
-    if (old_mem < arena->backing_buf ||
-        old_mem >= &arena->backing_buf[arena->total_size] ||
-        old_size > arena->allocated_size) {
+    if (old_size == new_size) {
+        return old_memory;
+    }
+
+    // Sanity check
+    if (new_size == 0 ||
+        arena->buf->used - RWLJ_MEMORY_BUFFER_HEADER < old_size) {
         return NULL;
     }
 
-    usize offset = arena->allocated_size - old_size;
-    void *mem = &arena->backing_buf[offset];
-    if (new_size > 0 && new_size <= arena->total_size && mem == old_mem) {
-        arena->allocated_size = arena->allocated_size + new_size - old_size;
+    u8 *old_mem = old_memory;
+    u8 *mem = cast(u8 *) arena->buf;
+    usize offset = arena->buf->used - old_size;
+
+    // Out of bounds
+    if (old_mem < mem || old_mem >= &mem[arena->buf->reserve_size] ||
+        old_mem != &mem[offset] || old_size > arena->buf->reserve_size) {
+        return NULL;
     }
+
+    if (offset + new_size > arena->buf->reserve_size) {
+        return rwlj_arena_alloc_aligned(arena, new_size, alignment);
+    }
+
+    usize committed = arena->buf->committed;
+    if (offset + new_size > committed) {
+        usize commit_size = rwlj_min(
+            rwlj_align_pow2(new_size - old_size, arena->min_commit),
+            arena->buf->reserve_size - committed
+        );
+        if (commit_size) {
+            rwlj_virtual_memory_commit(&mem[committed], commit_size);
+            arena->buf->committed += commit_size;
+        }
+    }
+
+    arena->buf->used = arena->buf->used + new_size - old_size;
+    arena->total_used = arena->total_used + new_size - old_size;
 
     return old_mem;
 }
@@ -1069,36 +1644,89 @@ rwlj_arena_resize_aligned(
 void
 rwlj_arena_free_all(rwljArena *arena)
 {
-    arena->allocated_size = 0;
+    rwlj_assert(arena != NULL);
+
+    rwljMemory_Buffer *buf = arena->buf;
+    if (buf == NULL) {
+        return;
+    }
+
+    if (arena->kind != RWLJ_ARENA_BUFFER) {
+        while (buf != NULL && buf->prev != NULL) {
+            rwljMemory_Buffer *freed = buf;
+            buf = buf->prev;
+            rwlj_memory_buffer_free(freed);
+        }
+
+        u8 *mem = cast(u8 *) buf;
+        rwlj_virtual_memory_decommit(
+            &mem[arena->min_commit], buf->committed - arena->min_commit
+        );
+        buf->committed = buf->commit_size = arena->min_commit;
+        arena->buf = buf;
+    }
+
+    arena->total_used = buf->used = RWLJ_MEMORY_BUFFER_HEADER;
 }
 
 void
 rwlj_arena_destroy(rwljArena *arena)
 {
-    switch (cast(enum rwljArena_Kind) arena->kind) {
-    case RWLJ_ARENA_STATIC:
-        free(arena->backing_buf);
-        break;
-    case RWLJ_ARENA_GROWING:
-        munmap(arena->backing_buf, arena->total_size);
-        break;
-    case RWLJ_ARENA_BUFFER:
-        rwlj_no_op();
+    rwlj_assert(arena != NULL);
+
+    if (arena->kind != RWLJ_ARENA_BUFFER) {
+        rwlj_arena_free_all(arena);
+        rwlj_memory_buffer_free(arena->buf);
+        arena->buf = NULL;
+    }
+
+    arena->kind = -1;
+    arena->min_reserve = arena->min_commit = arena->total_used = 0;
+}
+
+rwljArena_Temp
+rwlj_arena_temp_begin(rwljArena *arena)
+{
+    rwlj_assert(arena != NULL);
+
+    return (rwljArena_Temp){
+        .arena = arena,
+        .buf = arena->buf,
+        .used = arena->buf->used,
+        .total_used = arena->total_used,
+    };
+}
+
+void
+rwlj_arena_temp_end(rwljArena_Temp temp_arena)
+{
+    rwlj_assert(temp_arena.arena != NULL);
+
+    rwljMemory_Buffer *buf = temp_arena.arena->buf;
+    if (buf == NULL || buf->prev == NULL) {
         return;
     }
-}
 
-void
-rwlj_arena_temp_init(rwljArena_Temp *temp_arena, rwljArena *arena)
-{
-    temp_arena->arena = arena;
-    temp_arena->allocated_size = temp_arena->arena->allocated_size;
-}
+    bool found = false;
+    while (buf != NULL && buf->prev != NULL) {
+        if (buf == temp_arena.buf) {
+            found = true;
 
-void
-rwlj_arena_temp_free_all(rwljArena_Temp *temp_arena)
-{
-    temp_arena->arena->allocated_size = temp_arena->allocated_size;
+            break;
+        }
+
+        rwljMemory_Buffer *freed = buf;
+        buf = buf->prev;
+        rwlj_memory_buffer_free(freed);
+    }
+
+    if (!found) {
+        return;
+    }
+
+    buf->used = temp_arena.used;
+    temp_arena.arena->total_used = temp_arena.total_used;
+    temp_arena.arena->buf = buf;
 }
 
 /*
@@ -1126,10 +1754,10 @@ __rwlj_array_resize(rwljArray_I64 *array, isize new_capacity)
     isize array_new_capacity = new_capacity;
     usize array_new_size = cast(usize) array_new_capacity * array->item_size;
 
-    usize arena_new_allocated_size =
-        array->arena->allocated_size - array_curr_size + array_new_size;
-    if (arena_new_allocated_size > array->arena->total_size) {
-        usize rest = array->arena->total_size - array->arena->allocated_size;
+    rwljMemory_Buffer *buf = array->arena->buf;
+    usize arena_new_used_size = buf->used - array_curr_size + array_new_size;
+    if (arena_new_used_size > buf->reserve_size) {
+        usize rest = buf->reserve_size - buf->used;
         array_new_capacity =
             array->capacity + cast(isize)(rest / array->item_size);
 
@@ -1156,90 +1784,744 @@ __rwlj_array_resize(rwljArray_I64 *array, isize new_capacity)
 }
 
 /*
- *  Time
+ *  Unicode
  */
 
-rwljTime
-rwlj_time_now(void)
+bool
+rwlj_unicode_is_surrogate(rwljRune rune)
 {
-    i32 id = 0;
+    return rwlj_is_between(cast(u32) rune, RWLJ_UTF16_SHILO, RWLJ_UTF16_SLOHI);
+}
 
-#if defined(CLOCK_MONOTONIC_RAW)
-    id = CLOCK_MONOTONIC_RAW;
-#elif defined(CLOCK_MONOTONIC)
-    id = CLOCK_MONOTONIC;
-#else
-    rwlj_panic(no_monotonic_clock);
+// clang-format off
+
+// Leading byte table lookup. If 0xC1, it's an ASCII byte. If 0xF1, it's a
+// invalid byte. Otherwise, a byte whose valid range is encoded in the first 4
+// bits, while its codepoint size is in the last 4
+u8 const __rwlj_leading_type[256] = {
+	[0x00] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x10] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x20] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x30] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x40] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x50] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x60] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x70] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
+	[0x80] = 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1,
+	[0x90] = 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1,
+	[0xA0] = 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1,
+	[0xB0] = 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1,
+	[0xC0] = 0xF1, 0xF1, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+	[0xD0] = 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+	[0xE0] = 0x13, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x23, 0x03, 0x03,
+	[0xF0] = 0x34, 0x04, 0x04, 0x04, 0x44, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1, 0xF1,
+};
+// clang-format on
+
+rwljRange_U8 __rwlj_utf8_valid_ranges[] = {
+    { .min = RWLJ_UTF8_CBLO, .max = RWLJ_UTF8_CBHI },
+    { .min = 0xA0, .max = RWLJ_UTF8_CBHI },
+    { .min = RWLJ_UTF8_CBLO, .max = 0x9F },
+    { .min = 0x90, .max = RWLJ_UTF8_CBHI },
+    { .min = RWLJ_UTF8_CBLO, .max = 0x8F },
+};
+
+bsize
+rwlj_utf8_rune_len(rwljRune rune)
+{
+    u32 cp = cast(u32) rune;
+    isize len = -1;
+
+    if (cp <= RWLJ_UTF8_1BYTE_MAX) {
+        len = 1;
+    } else if (cp <= RWLJ_UTF8_2BYTE_MAX) {
+        len = 2;
+    } else if (rwlj_unicode_is_surrogate(rune)) {
+        // Invalid codepoint
+    } else if (cp <= RWLJ_UTF8_3BYTE_MAX) {
+        len = 3;
+    } else if (cp <= RWLJ_UTF8_4BYTE_MAX) {
+        len = 4;
+    }
+
+    return len;
+}
+
+isize
+rwlj_utf8_encode_rune(rwljSlice_U8 buf, rwljRune rune)
+{
+    u8 buffer[4] = { 0 };
+    isize len = rwlj_utf8_rune_len(rune);
+    u32 cp = cast(u32) rune;
+
+    if (len == 1) {
+        // ASCII
+
+        buffer[0] = cast(u8) cp;
+    } else if (len == 2) {
+        buffer[0] = cast(u8)(cp >> 6) | RWLJ_UTF8_MASKH2;
+        buffer[1] = cast(u8)(cp & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+    } else if (len == 3) {
+        buffer[0] = cast(u8)(cp >> 12) | RWLJ_UTF8_MASKH3;
+        buffer[1] = cast(u8)((cp >> 6) & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+        buffer[2] = cast(u8)(cp & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+    } else if (len == 4) {
+        buffer[0] = cast(u8)(cp >> 18) | RWLJ_UTF8_MASKH4;
+        buffer[1] =
+            cast(u8)((cp >> 12) & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+        buffer[2] = cast(u8)((cp >> 6) & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+        buffer[3] = cast(u8)(cp & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+    } else {
+        // Invalid
+
+        len = 3;
+        buffer[0] = (RWLJ_RUNE_INVALID >> 12) | RWLJ_UTF8_MASKH3;
+        buffer[1] =
+            ((RWLJ_RUNE_INVALID >> 6) & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+        buffer[2] = (RWLJ_RUNE_INVALID & RWLJ_UTF8_MASKLCB) | RWLJ_UTF8_MASKHCB;
+    }
+    len = rwlj_min(len, buf.len);
+    rwlj_memory_copy(buf.data, buffer, cast(usize) len);
+
+    return len;
+}
+
+isize
+rwlj_utf8_decode_rune(rwljSlice_U8 buf, rwljRune *rune)
+{
+    *rune = RWLJ_RUNE_INVALID;
+    isize len = 1;
+
+    if (buf.len < 1) {
+        return len;
+    }
+
+    // Map leading byte
+    u8 b0 = buf.data[0];
+    u8 leading = __rwlj_leading_type[b0];
+
+    // Invalid codepoint, skip
+    if (leading == 0xF1) {
+        return len;
+    }
+    // ASCII codepoint, skip
+    if (leading == 0xC1) {
+        *rune = b0;
+        return len;
+    }
+
+    isize size = cast(isize)(leading & 0x07);
+    if (size > buf.len) {
+        return len;
+    }
+
+    rwljRange_U8 range = __rwlj_utf8_valid_ranges[leading >> 4];
+
+    // Extract continuation bytes
+    u8 b1 = buf.data[1];
+    if (!rwlj_is_between(b1, range.min, range.max)) {
+        return len;
+    }
+    if (size == 2) {
+        *rune = cast(rwljRune)(
+            (b0 & RWLJ_UTF8_MASKL2) << 6 | (b1 & RWLJ_UTF8_MASKLCB)
+        );
+        return size;
+    }
+
+    u8 b2 = buf.data[2];
+    if (!rwlj_is_between(b2, RWLJ_UTF8_CBLO, RWLJ_UTF8_CBHI)) {
+        return len;
+    }
+    if (size == 3) {
+        *rune = cast(rwljRune)(
+            (b0 & RWLJ_UTF8_MASKL3) << 12 | (b1 & RWLJ_UTF8_MASKLCB) << 6 |
+            (b2 & RWLJ_UTF8_MASKLCB)
+        );
+        return size;
+    }
+
+    u8 b3 = buf.data[3];
+    if (!rwlj_is_between(b3, RWLJ_UTF8_CBLO, RWLJ_UTF8_CBHI)) {
+        return len;
+    }
+    if (size == 4) {
+        *rune = cast(rwljRune)(
+            (b0 & RWLJ_UTF8_MASKL4) << 18 | (b1 & RWLJ_UTF8_MASKLCB) << 12 |
+            (b2 & RWLJ_UTF8_MASKLCB) << 6 | (b3 & RWLJ_UTF8_MASKLCB)
+        );
+        return size;
+    }
+
+    return len;
+}
+
+isize
+rwlj_utf8_encode(rwljSlice_U8 dst, rwljSlice_Rune src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+    while (dst_len < dst.len && src_len < src.len) {
+        // ASCII
+        if (src.data[src_len] <= cast(u8) RWLJ_UTF8_1BYTE_MAX) {
+            dst.data[dst_len] = cast(u8) src.data[src_len];
+            dst_len += 1;
+            src_len += 1;
+
+            continue;
+        }
+
+        dst_len += rwlj_utf8_encode_rune(
+            cast(rwljSlice_U8) rwlj_slice(&dst, dst_len, dst.len),
+            src.data[src_len]
+        );
+        src_len += 1;
+    }
+
+    return dst_len;
+}
+
+isize
+rwlj_utf8_decode(rwljSlice_Rune dst, rwljSlice_U8 src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+    while (dst_len < dst.len && src_len < src.len) {
+        // ASCII
+        if (src.data[src_len] <= cast(u8) RWLJ_UTF8_1BYTE_MAX) {
+            dst.data[dst_len] = src.data[src_len];
+            src_len += 1;
+            dst_len += 1;
+
+            continue;
+        }
+
+        src_len += rwlj_utf8_decode_rune(
+            cast(rwljSlice_U8) rwlj_slice(&src, src_len, src.len),
+            &dst.data[dst_len]
+        );
+        dst_len += 1;
+    }
+
+    return dst_len;
+}
+
+bool
+rwlj_utf8_validate(rwljSlice_U8 s)
+{
+    isize i = 0;
+    while (i < s.len) {
+        u8 b0 = cast(u8) s.data[i];
+        u8 leading = __rwlj_leading_type[b0];
+        if (leading == 0xF1) {
+            return false;
+        }
+        if (leading == 0xC1) {
+            i += 1;
+
+            continue;
+        }
+        isize size = cast(isize)(leading & 0x07);
+        if (i + size > s.len) {
+            return false;
+        }
+
+        rwljRange_U8 range = __rwlj_utf8_valid_ranges[leading >> 4];
+
+        u8 b1 = cast(u8) s.data[i + 1];
+        if (!rwlj_is_between(b1, range.min, range.max)) {
+            return false;
+        }
+        if (size == 2) {
+            i += size;
+
+            continue;
+        }
+
+        u8 b2 = cast(u8) s.data[i + 2];
+        if (!rwlj_is_between(b2, RWLJ_UTF8_CBLO, RWLJ_UTF8_CBHI)) {
+            return false;
+        }
+        if (size == 3) {
+            i += size;
+
+            continue;
+        }
+
+        u8 b3 = cast(u8) s.data[i + 3];
+        if (!rwlj_is_between(b3, RWLJ_UTF8_CBLO, RWLJ_UTF8_CBHI)) {
+            return false;
+        }
+        if (size == 4) {
+            i += size;
+
+            continue;
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+bsize
+rwlj_utf16_rune_len(rwljRune rune)
+{
+    u32 cp = cast(u32) rune;
+    isize len = -1;
+
+    if (rwlj_unicode_is_surrogate(rune)) {
+        // Invalid codepoint
+    } else if (cp < RWLJ_UTF16_2BYTE_MAX) {
+        len = 1;
+    } else if (cp <= RWLJ_UTF16_4BYTE_MAX) {
+        len = 2;
+    }
+
+    return len;
+}
+
+isize
+rwlj_utf16_encode_rune(rwljSlice_U16 buf, rwljRune rune)
+{
+    u16 buffer[2] = { 0 };
+    isize len = rwlj_utf16_rune_len(rune);
+    u32 cp = cast(u32) rune;
+
+    if (len == 1) {
+        buffer[0] = cast(u16) cp;
+    } else if (len == 2) {
+        cp -= RWLJ_UTF16_2BYTE_MAX;
+        buffer[0] = ((cp >> 10) & RWLJ_UTF16_MASK) | RWLJ_UTF16_SHILO;
+        buffer[1] = (cp & RWLJ_UTF16_MASK) | RWLJ_UTF16_SLOLO;
+    } else {
+        len = 1;
+        buffer[0] = cast(u16) RWLJ_RUNE_INVALID;
+    }
+    len = rwlj_min(len, buf.len);
+    rwlj_memory_copy(buf.data, buffer, cast(usize) len * 2);
+
+    return len;
+}
+
+isize
+rwlj_utf16_decode_rune(rwljSlice_U16 s, rwljRune *rune)
+{
+    *rune = RWLJ_RUNE_INVALID;
+    isize len = 1;
+    if (s.len < 1) {
+        return len;
+    }
+
+    u16 w1 = rwlj_slice_get(&s, 0);
+    u16 w2 = rwlj_slice_get(&s, 1);
+    if (!rwlj_unicode_is_surrogate(cast(rwljRune) w1)) {
+        *rune = cast(rwljRune) w1;
+    } else if (
+        rwlj_is_between(w1, RWLJ_UTF16_SHILO, RWLJ_UTF16_SHIHI) &&
+        rwlj_is_between(w2, RWLJ_UTF16_SLOLO, RWLJ_UTF16_SLOHI - 1)
+    ) {
+        *rune = cast(rwljRune)(
+            ((w1 - RWLJ_UTF16_SHILO) << 10 | (w2 - RWLJ_UTF16_SLOLO)) +
+            RWLJ_UTF16_2BYTE_MAX
+        );
+        len = 2;
+    }
+
+    return len;
+}
+
+isize
+rwlj_utf16_encode(rwljSlice_U16 dst, rwljSlice_Rune src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+
+    while (dst_len < dst.len && src_len < src.len) {
+        if (src.data[src_len] < RWLJ_UTF16_2BYTE_MAX) {
+            dst.data[dst_len] = cast(u16) src.data[src_len];
+            dst_len += 1;
+            src_len += 1;
+
+            continue;
+        }
+
+        dst_len += rwlj_utf16_encode_rune(
+            cast(rwljSlice_U16) rwlj_slice(&dst, dst_len, dst.len),
+            src.data[src_len]
+        );
+        src_len += 1;
+    }
+
+    return dst_len;
+}
+
+isize
+rwlj_utf16_decode(rwljSlice_Rune dst, rwljSlice_U16 src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+    while (dst_len < dst.len && src_len < src.len) {
+        if (!rwlj_unicode_is_surrogate(cast(rwljRune) src.data[src_len])) {
+            dst.data[dst_len] = cast(rwljRune) src.data[src_len];
+            src_len += 1;
+            dst_len += 1;
+
+            continue;
+        }
+
+        src_len += rwlj_utf16_decode_rune(
+            cast(rwljSlice_U16) rwlj_slice(&src, src_len, src.len),
+            &dst.data[dst_len]
+        );
+        dst_len += 1;
+    }
+
+    return dst_len;
+}
+
+bool
+rwlj_utf16_validate(rwljSlice_U16 s)
+{
+    isize i = 0;
+    while (i < s.len) {
+        u16 w1 = rwlj_slice_get(&s, i);
+        u16 w2 = rwlj_slice_get(&s, i + 1);
+        if (!rwlj_unicode_is_surrogate(cast(rwljRune) w1)) {
+            i += 1;
+        } else if (
+            rwlj_is_between(w1, RWLJ_UTF16_SHILO, RWLJ_UTF16_SHIHI) &&
+            rwlj_is_between(w2, RWLJ_UTF16_SLOLO, RWLJ_UTF16_SLOHI - 1)
+        ) {
+            i += 2;
+        } else {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+isize
+rwlj_utf8_from_utf16(rwljSlice_U8 dst, rwljSlice_U16 src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+    rwljRune rune = 0;
+    while (dst_len < dst.len && src_len < src.len) {
+        while (src.data[src_len] <= cast(u16) RWLJ_UTF8_1BYTE_MAX) {
+            dst.data[dst_len] = cast(u8) src.data[src_len];
+            src_len += 1;
+            dst_len += 1;
+        }
+
+        src_len += rwlj_utf16_decode_rune(
+            cast(rwljSlice_U16) rwlj_slice(&src, src_len, src.len), &rune
+        );
+        dst_len += rwlj_utf8_encode_rune(
+            cast(rwljSlice_U8) rwlj_slice(&dst, dst_len, dst.len), rune
+        );
+    }
+
+    return dst_len;
+}
+
+isize
+rwlj_utf16_from_utf8(rwljSlice_U16 dst, rwljSlice_U8 src)
+{
+    isize dst_len = 0;
+    isize src_len = 0;
+    rwljRune rune = 0;
+
+    while (dst_len < dst.len && src_len < src.len) {
+        if (src.data[src_len] <= cast(u8) RWLJ_UTF8_1BYTE_MAX) {
+            dst.data[dst_len] = cast(u16) src.data[src_len];
+            src_len += 1;
+            dst_len += 1;
+
+            continue;
+        }
+
+        src_len += rwlj_utf8_decode_rune(
+            cast(rwljSlice_U8) rwlj_slice(&src, src_len, src.len), &rune
+        );
+        dst_len += rwlj_utf16_encode_rune(
+            cast(rwljSlice_U16) rwlj_slice(&dst, dst_len, dst.len), rune
+        );
+    }
+
+    return dst_len;
+}
+
+/*
+ *  IO
+ */
+
+#ifdef RWLJ_OS_LINUX
+rwljFile *
+rwlj_get_file_standard(rwljFile_Standard std)
+{
+    if (!__rwlj_file_standard_is_set) {
+        __rwlj_file_standard[RWLJ_STDIN].handle.i = RWLJ_STDIN;
+        __rwlj_file_standard[RWLJ_STDOUT].handle.i = RWLJ_STDOUT;
+        __rwlj_file_standard[RWLJ_STDERR].handle.i = RWLJ_STDERR;
+    }
+
+    return &__rwlj_file_standard[std];
+}
+
+rwljFile
+rwlj_file_open(rwljString path, rwljFile_Flags flags)
+{
+    rwljFile file = { { .i = -1 } };
+
+    if (path.data == NULL || path.len == 0) {
+        return file;
+    }
+
+    i32 file_flags = 0;
+    if (flags & RWLJ_FILE_READ && flags & RWLJ_FILE_WRITE) {
+        file_flags = O_RDWR;
+    } else if (flags & RWLJ_FILE_WRITE) {
+        file_flags = O_WRONLY;
+    } else if (flags & RWLJ_FILE_READ) {
+        file_flags = O_RDONLY;
+    }
+
+    if (flags & RWLJ_FILE_TRUNC) {
+        file_flags |= O_TRUNC;
+    }
+    if (flags & RWLJ_FILE_CREATE) {
+        file_flags |= O_CREAT;
+        if (flags & RWLJ_FILE_EXCL) {
+            file_flags |= O_EXCL;
+            file_flags &= ~O_TRUNC;
+        }
+    }
+    if (flags & RWLJ_FILE_APPEND) {
+        file_flags |= O_APPEND;
+        if (flags & RWLJ_FILE_READ) {
+            file_flags |= O_RDWR;
+        } else {
+            file_flags |= O_WRONLY;
+        }
+    }
+
+    char *filename = malloc(cast(usize) path.len + 1);
+    rwlj_memory_copy(filename, path.data, cast(usize) path.len);
+    filename[path.len] = '\0';
+
+    file.handle.i = open(filename, file_flags, 0644);
+
+    free(filename);
+
+    return file;
+}
+
+isize
+rwlj_file_write(rwljFile file, rwljSlice_U8 slice)
+{
+    if (slice.data == NULL || slice.len < 0) {
+        return -1;
+    }
+
+    return write(cast(i32) file.handle.i, slice.data, cast(usize) slice.len);
+}
+
+isize
+rwlj_file_read(rwljFile file, rwljSlice_U8 slice)
+{
+    if (slice.data == NULL || slice.len < 0) {
+        return -1;
+    }
+
+    return read(cast(i32) file.handle.i, slice.data, cast(usize) slice.len);
+}
+
+void
+rwlj_file_close(rwljFile file)
+{
+    close(cast(i32) file.handle.i);
+}
+
+bool
+rwlj_file_delete(rwljString path)
+{
+    char *filename = malloc(cast(usize) path.len + 1);
+    rwlj_memory_copy(filename, path.data, cast(usize) path.len);
+    filename[path.len] = '\0';
+
+    bool succeeded = !unlink(filename);
+    free(filename);
+
+    return succeeded;
+}
+#else // RWLJ_OS_WINDOWS
+rwljFile *
+rwlj_get_file_standard(rwljFile_Standard std)
+{
+    if (!__rwlj_file_standard_is_set) {
+        __rwlj_file_standard[RWLJ_STDIN].handle.p =
+            GetStdHandle(STD_INPUT_HANDLE);
+        __rwlj_file_standard[RWLJ_STDOUT].handle.p =
+            GetStdHandle(STD_OUTPUT_HANDLE);
+        __rwlj_file_standard[RWLJ_STDERR].handle.p =
+            GetStdHandle(STD_ERROR_HANDLE);
+    }
+
+    return &__rwlj_file_standard[std];
+}
+
+rwljFile
+rwlj_file_open(rwljString path, rwljFile_Flags flags)
+{
+    rwljFile file = { { .i = -1 } };
+
+    if (path.data == NULL || path.len == 0) {
+        return file;
+    }
+
+    DWORD desired_access = 0;
+    DWORD share_mode = FILE_SHARE_READ;
+    SECURITY_ATTRIBUTES security_attributes = {
+        sizeof(security_attributes),
+        NULL,
+        false,
+    };
+    DWORD creation_disposition = OPEN_EXISTING;
+
+    if (flags & RWLJ_FILE_WRITE) {
+        desired_access = GENERIC_WRITE;
+        share_mode = FILE_SHARE_READ;
+    }
+    if (flags & RWLJ_FILE_APPEND) {
+        desired_access = FILE_APPEND_DATA;
+        share_mode = FILE_SHARE_READ;
+    }
+    if (flags & RWLJ_FILE_READ) {
+        desired_access |= GENERIC_READ;
+        share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    }
+
+    if (flags & RWLJ_FILE_TRUNC) {
+        creation_disposition = TRUNCATE_EXISTING;
+    }
+    if (flags & RWLJ_FILE_CREATE) {
+        creation_disposition = OPEN_ALWAYS;
+        if (flags & RWLJ_FILE_EXCL) {
+            creation_disposition = CREATE_NEW;
+        }
+        if (flags & RWLJ_FILE_TRUNC) {
+            creation_disposition = CREATE_ALWAYS;
+        }
+    }
+    if (flags & RWLJ_FILE_INHERITABLE) {
+        security_attributes.bInheritHandle = true;
+    }
+
+    i32 len =
+        MultiByteToWideChar(CP_UTF8, 0, path.data, cast(i32) path.len, NULL, 0);
+    WCHAR *filepath = NULL;
+    if (len > 0) {
+        filepath = malloc(cast(usize) len + 1);
+        MultiByteToWideChar(
+            CP_UTF8, 0, path.data, cast(i32) path.len, filepath, len + 1
+        );
+        filepath[len] = '\0';
+
+        HANDLE handle = CreateFileW(
+            filepath,
+            desired_access,
+            share_mode,
+            &security_attributes,
+            creation_disposition,
+            0,
+            NULL
+        );
+        if (handle != INVALID_HANDLE_VALUE) {
+            file.handle.p = handle;
+        }
+    }
+    if (filepath != NULL) {
+        free(filepath);
+    }
+
+    return file;
+}
+
+isize
+rwlj_file_write(rwljFile file, rwljSlice_U8 slice)
+{
+    if (slice.data == NULL || slice.len < 0) {
+        return -1;
+    }
+
+    DWORD bytes_written = 0;
+    if (!WriteFile(
+            file.handle.p,
+            slice.data,
+            cast(DWORD) slice.len,
+            &bytes_written,
+            NULL
+        )) {
+        return -1;
+    }
+
+    return bytes_written;
+}
+
+isize
+rwlj_file_read(rwljFile file, rwljSlice_U8 slice)
+{
+    if (slice.data == NULL || slice.len < 0) {
+        return -1;
+    }
+
+    DWORD bytes_read = 0;
+    if (!ReadFile(
+            file.handle.p, slice.data, cast(DWORD) slice.len, &bytes_read, NULL
+        )) {
+        return -1;
+    }
+
+    return bytes_read;
+}
+
+void
+rwlj_file_close(rwljFile file)
+{
+    CloseHandle(file.handle.p);
+}
+
+bool
+rwlj_file_delete(rwljString path)
+{
+    i32 len =
+        MultiByteToWideChar(CP_UTF8, 0, path.data, cast(i32) path.len, NULL, 0);
+    WCHAR *filepath = NULL;
+    bool succeeded = false;
+    if (len > 0) {
+        filepath = malloc(cast(usize) len + 1);
+        MultiByteToWideChar(
+            CP_UTF8, 0, path.data, cast(i32) path.len, filepath, len + 1
+        );
+        filepath[len] = '\0';
+        succeeded = DeleteFileW(filepath);
+    }
+    if (filepath != NULL) {
+        free(filepath);
+    }
+
+    return succeeded;
+}
 #endif
-
-    struct timespec timespec = { 0 };
-    if (clock_gettime(id, &timespec) == 0) {
-        return timespec.tv_sec * RWLJ_TIME_SECOND + timespec.tv_nsec;
-    }
-
-    return 0;
-}
-
-rwljDuration
-rwlj_time_diff(rwljTime t1, rwljTime t2)
-{
-    return t1 - t2;
-}
-
-rwljDuration
-rwlj_time_since(rwljTime t)
-{
-    return rwlj_time_diff(rwlj_time_now(), t);
-}
-
-i64
-rwlj_time_unix_now(void)
-{
-    struct timespec timespec = { 0 };
-    if (clock_gettime(CLOCK_REALTIME, &timespec) == 0) {
-        return timespec.tv_sec;
-    }
-
-    return 0;
-}
-
-rwljDuration
-rwlj_time_unix_diff(i64 t1, i64 t2)
-{
-    return t1 - t2;
-}
-
-rwljDuration
-rwlj_time_unix_since(i64 t)
-{
-    return rwlj_time_unix_diff(rwlj_time_unix_now(), t);
-}
-
-rwljDuration
-rwlj_time_sleep(rwljDuration time)
-{
-    if (time <= 0) {
-        return 0;
-    }
-
-    rwljDuration seconds = time / RWLJ_TIME_SECOND;
-    rwljDuration nano = time % RWLJ_TIME_SECOND;
-
-    struct timespec timespec = { seconds, nano };
-    struct timespec remaining = { 0 };
-    if (clock_nanosleep(CLOCK_MONOTONIC, 0, &timespec, &remaining) == 0) {
-        return 0;
-    }
-
-    return remaining.tv_sec * RWLJ_TIME_SECOND + remaining.tv_nsec;
-}
 
 /*
  *  Strings
  */
 
 #define RWLJ_STRING_COMPARE_SENTINEL cast(isize) rwlj_bit(8)
-isize
+bsize
 __rwlj_string_compare(rwljString a, rwljString b, bool sensitive)
 {
     if (a.len <= 0 || b.len <= 0) {
@@ -1254,9 +2536,13 @@ __rwlj_string_compare(rwljString a, rwljString b, bool sensitive)
     }
 
     if (sensitive) {
-        return rwlj_memory_compare(
-            a.data, b.data, cast(usize) rwlj_min(a.len, b.len)
-        );
+        for (isize i = 0; i < a.len && i < b.len; i += 1) {
+            char x = a.data[i];
+            char y = b.data[i];
+            if (x != y) {
+                return x - y;
+            }
+        }
     }
 
     for (isize i = 0; i < a.len && i < b.len; i += 1) {
@@ -1419,6 +2705,7 @@ rwlj_string_reverse(rwljString s, rwljArena *arena)
     rwlj_unused(s);
     rwlj_unused(arena);
     rwlj_not_implemented();
+    return STRING("");
 }
 
 // C string procedures
@@ -1479,7 +2766,7 @@ rwlj_write_i64(rwljSlice_U8 buf, i64 number)
         bytes_written += 1;
     } while (bytes_written < buf.len && n > 0);
 
-    rwljSlice_U8 slice = rwlj_slice(buf.data, start, bytes_written);
+    rwljSlice_U8 slice = rwlj_slice(&buf, start, bytes_written);
     rwlj_slice_reverse(&slice, u8);
 
     return bytes_written;
@@ -1491,6 +2778,8 @@ rwlj_write_u64(rwljSlice_U8 buf, u64 number, u8 fmt)
     isize bytes_written = 0;
     usize base = 10;
     switch (fmt) {
+    default:
+        rwlj_not_implemented();
     case 'b':
         base = 2;
         break;
@@ -1503,8 +2792,6 @@ rwlj_write_u64(rwljSlice_U8 buf, u64 number, u8 fmt)
     case 'x':
         base = 16;
         break;
-    default:
-        rwlj_not_implemented();
     }
     isize start = bytes_written;
 
@@ -1535,7 +2822,7 @@ rwlj_write_u64(rwljSlice_U8 buf, u64 number, u8 fmt)
         } while (bytes_written < buf.len && number > 0);
     }
 
-    rwljSlice_U8 slice = rwlj_slice(buf.data, start, bytes_written);
+    rwljSlice_U8 slice = rwlj_slice(&buf, start, bytes_written);
     rwlj_slice_reverse(&slice, u8);
 
     return bytes_written;
@@ -2041,11 +3328,11 @@ rwlj_write_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision)
         if (decimal_point == -1023) {
             decimal_point = (n64) ? -1022 : 0;
         } else {
-            n64 |= ((1lu) << 52);
+            n64 |= ((1llu) << 52);
         }
         n64 <<= (64 - 56);
         if (prec < 15) {
-            n64 += ((8lu << 56) >> (prec * 4));
+            n64 += ((8llu << 56) >> (prec * 4));
         }
         // add leading chars
 
@@ -2866,10 +4153,10 @@ __rwlj_bprintf_va(
             case RWLJ_INT:
             case RWLJ_CHAR:
             case RWLJ_SHORT:
-                value.i = cast(i64) va_arg(ap, int);
+                value.i = cast(i64) va_arg(ap, i32);
                 break;
             case RWLJ_LONG:
-                value.i = cast(i64) va_arg(ap, long);
+                value.i = cast(i64) va_arg(ap, i64);
                 break;
             }
 
@@ -2895,10 +4182,10 @@ __rwlj_bprintf_va(
             case RWLJ_INT:
             case RWLJ_CHAR:
             case RWLJ_SHORT:
-                value.u = cast(u64) va_arg(ap, int);
+                value.u = cast(u64) va_arg(ap, i32);
                 break;
             case RWLJ_LONG:
-                value.u = cast(u64) va_arg(ap, long);
+                value.u = cast(u64) va_arg(ap, i64);
                 break;
             }
 
@@ -2914,7 +4201,7 @@ __rwlj_bprintf_va(
 
             conv_bytes_written += rwlj_write_u64(
                 cast(rwljSlice_U8)
-                    rwlj_slice(conv.data, conv_bytes_written, conv.len),
+                    rwlj_slice(&conv, conv_bytes_written, conv.len),
                 value.u,
                 cast(u8) string[i]
             );
@@ -2943,8 +4230,7 @@ __rwlj_bprintf_va(
             void *addr = va_arg(ap, void *);
             if (addr == NULL) {
                 bytes_written += rwlj_write_string(
-                    cast(rwljSlice_U8)
-                        rwlj_slice(buf.data, bytes_written, buf.len),
+                    cast(rwljSlice_U8) rwlj_slice(&buf, bytes_written, buf.len),
                     STRING("<nil>")
                 );
 
@@ -2957,8 +4243,7 @@ __rwlj_bprintf_va(
             conv.data[1] = ptr_fmt;
             conv_bytes_written += 2;
             conv_bytes_written += rwlj_write_u64(
-                (rwljSlice_U8)
-                    rwlj_slice(conv.data, conv_bytes_written, conv.len),
+                (rwljSlice_U8)rwlj_slice(&conv, conv_bytes_written, conv.len),
                 value.u,
                 ptr_fmt
             );
@@ -2975,7 +4260,7 @@ __rwlj_bprintf_va(
                 s, 0, rwlj_cstring_len(s, buf.len - bytes_written)
             );
             bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(buf.data, bytes_written, buf.len), str
+                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), str
             );
 
             continue;
@@ -2983,23 +4268,22 @@ __rwlj_bprintf_va(
         case 'S': {
             rwljString s = va_arg(ap, rwljString);
             bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(buf.data, bytes_written, buf.len), s
+                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), s
             );
 
             continue;
         }
         case 't': {
             rwljString boolean =
-                va_arg(ap, int) ? STRING("true") : STRING("false");
+                va_arg(ap, i32) ? STRING("true") : STRING("false");
             bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(buf.data, bytes_written, buf.len),
-                boolean
+                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), boolean
             );
 
             continue;
         }
         case 'c':
-            value.i = va_arg(ap, int);
+            value.i = va_arg(ap, i32);
             if (rwlj_slice_set(&buf, bytes_written, cast(u8) value.i)) {
                 bytes_written += 1;
             }
@@ -3018,6 +4302,8 @@ __rwlj_bprintf_va(
                 state.field_width -= 1;
             }
         }
+
+        // TODO: LMAO I forgor to add the space padding
 
         // 0/space padding
         if (state.flags.zero) {
@@ -3038,10 +4324,10 @@ __rwlj_bprintf_va(
         if (state.flags.minus) {
             isize diff = state.field_width - conv_bytes_written;
             if (diff > 0) {
-                usize bytes_to_copy =
+                usize _bytes_to_copy =
                     cast(usize) rwlj_min(diff, buf.len - bytes_written);
-                rwlj_memory_set(&buf.data[bytes_written], ' ', bytes_to_copy);
-                bytes_written += cast(isize) bytes_to_copy;
+                rwlj_memory_set(&buf.data[bytes_written], ' ', _bytes_to_copy);
+                bytes_written += cast(isize) _bytes_to_copy;
             }
         }
     }
@@ -3078,39 +4364,34 @@ rwlj_bprintfln(rwljSlice_U8 buf, char const *fmt, ...)
 }
 
 internal isize
-__rwlj_fprintf_va(
-    rwljFile_Descriptor fd,
-    bool has_new_line,
-    char const *fmt,
-    va_list ap
-)
+__rwlj_fprintf_va(rwljFile file, bool has_new_line, char const *fmt, va_list ap)
 {
     u8 buf[4096] = { 0 };
     rwljSlice_U8 slice = rwlj_slice_from_buf(buf);
     isize len = __rwlj_bprintf_va(slice, has_new_line, fmt, ap);
 
-    return write(fd, slice.data, cast(usize) len);
+    return rwlj_file_write(file, cast(rwljSlice_U8) rwlj_slice(&slice, 0, len));
 }
 
 isize
-rwlj_fprintf(rwljFile_Descriptor fd, char const *fmt, ...)
+rwlj_fprintf(rwljFile file, char const *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(fd, false, fmt, ap);
+    isize len = __rwlj_fprintf_va(file, false, fmt, ap);
     va_end(ap);
 
     return len;
 }
 
 isize
-rwlj_fprintfln(rwljFile_Descriptor fd, char const *fmt, ...)
+rwlj_fprintfln(rwljFile file, char const *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(fd, true, fmt, ap);
+    isize len = __rwlj_fprintf_va(file, true, fmt, ap);
     va_end(ap);
 
     return len;
@@ -3122,7 +4403,8 @@ rwlj_eprintf(char const *fmt, ...)
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(RWLJ_STDERR, false, fmt, ap);
+    isize len =
+        __rwlj_fprintf_va(*rwlj_get_file_standard(RWLJ_STDERR), false, fmt, ap);
     va_end(ap);
 
     return len;
@@ -3134,7 +4416,8 @@ rwlj_eprintfln(char const *fmt, ...)
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(RWLJ_STDERR, true, fmt, ap);
+    isize len =
+        __rwlj_fprintf_va(*rwlj_get_file_standard(RWLJ_STDERR), true, fmt, ap);
     va_end(ap);
 
     return len;
@@ -3146,7 +4429,8 @@ rwlj_printf(char const *fmt, ...)
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(RWLJ_STDOUT, false, fmt, ap);
+    isize len =
+        __rwlj_fprintf_va(*rwlj_get_file_standard(RWLJ_STDOUT), false, fmt, ap);
     va_end(ap);
 
     return len;
@@ -3158,7 +4442,8 @@ rwlj_printfln(char const *fmt, ...)
     va_list ap;
 
     va_start(ap, fmt);
-    isize len = __rwlj_fprintf_va(RWLJ_STDOUT, true, fmt, ap);
+    isize len =
+        __rwlj_fprintf_va(*rwlj_get_file_standard(RWLJ_STDOUT), true, fmt, ap);
     va_end(ap);
 
     return len;
@@ -3182,9 +4467,12 @@ rwlj_bprintln(rwljSlice_U8 buf, rwljString s)
 }
 
 isize
-rwlj_fprint(rwljFile_Descriptor fd, rwljString s)
+rwlj_fprint(rwljFile file, rwljString s)
 {
-    if (write(fd, s.data, cast(usize) s.len) == -1) {
+    if (rwlj_file_write(
+            file,
+            cast(rwljSlice_U8) rwlj_slice_from_ptr(cast(u8 *) s.data, 0, s.len)
+        ) == -1) {
         return -1;
     }
 
@@ -3192,13 +4480,18 @@ rwlj_fprint(rwljFile_Descriptor fd, rwljString s)
 }
 
 isize
-rwlj_fprintln(rwljFile_Descriptor fd, rwljString s)
+rwlj_fprintln(rwljFile file, rwljString s)
 {
-    if (rwlj_fprint(fd, s) == -1) {
+    if (rwlj_fprint(file, s) == -1) {
         return -1;
     }
 
-    if (write(fd, "\n", 1) == -1) {
+    rwljString newline = STRING("\n");
+    if (rwlj_file_write(
+            file,
+            cast(rwljSlice_U8)
+                rwlj_slice_from_ptr(cast(u8 *) newline.data, 0, newline.len)
+        ) == -1) {
         return -1;
     }
 
@@ -3208,25 +4501,25 @@ rwlj_fprintln(rwljFile_Descriptor fd, rwljString s)
 isize
 rwlj_print(rwljString s)
 {
-    return rwlj_fprint(RWLJ_STDOUT, s);
+    return rwlj_fprint(*rwlj_get_file_standard(RWLJ_STDOUT), s);
 }
 
 isize
 rwlj_println(rwljString s)
 {
-    return rwlj_fprintln(RWLJ_STDOUT, s);
+    return rwlj_fprintln(*rwlj_get_file_standard(RWLJ_STDOUT), s);
 }
 
 isize
 rwlj_eprint(rwljString s)
 {
-    return rwlj_fprint(RWLJ_STDERR, s);
+    return rwlj_fprint(*rwlj_get_file_standard(RWLJ_STDERR), s);
 }
 
 isize
 rwlj_eprintln(rwljString s)
 {
-    return rwlj_fprintln(RWLJ_STDERR, s);
+    return rwlj_fprintln(*rwlj_get_file_standard(RWLJ_STDERR), s);
 }
 
 // TODO: Give more init options to String_Builder (from buffer, arena or
@@ -3248,7 +4541,8 @@ rwlj_string_builder_write_i64(rwljString_Builder *sb, i64 number)
 {
     isize start = sb->len;
     sb->len += rwlj_write_i64(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         number
     );
 
@@ -3260,7 +4554,8 @@ rwlj_string_builder_write_u64(rwljString_Builder *sb, u64 number, u8 fmt)
 {
     isize start = sb->len;
     sb->len += rwlj_write_u64(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         number,
         fmt
     );
@@ -3278,7 +4573,8 @@ rwlj_string_builder_write_f64(
 {
     isize start = sb->len;
     sb->len += rwlj_write_f64(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         number,
         fmt,
         precision
@@ -3292,7 +4588,8 @@ rwlj_string_builder_write_string(rwljString_Builder *sb, rwljString s)
 {
     isize start = sb->len;
     sb->len += rwlj_write_string(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         s
     );
 
@@ -3326,7 +4623,8 @@ rwlj_sbprintf(rwljString_Builder *sb, char const *fmt, ...)
 
     va_start(ap, fmt);
     sb->len += __rwlj_bprintf_va(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         false,
         fmt,
         ap
@@ -3344,7 +4642,8 @@ rwlj_sbprintfln(rwljString_Builder *sb, char const *fmt, ...)
 
     va_start(ap, fmt);
     sb->len += __rwlj_bprintf_va(
-        cast(rwljSlice_U8) rwlj_slice(cast(u8 *) sb->buf, start, sb->capacity),
+        cast(rwljSlice_U8)
+            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
         true,
         fmt,
         ap
@@ -3357,7 +4656,8 @@ rwlj_sbprintfln(rwljString_Builder *sb, char const *fmt, ...)
 rwljString
 rwlj_sbprint(rwljString_Builder *sb, rwljString s)
 {
-    rwljSlice_U8 buf = rwlj_slice(cast(u8 *) sb->buf, sb->len, sb->capacity);
+    rwljSlice_U8 buf =
+        rwlj_slice_from_ptr(cast(u8 *) sb->buf, sb->len, sb->capacity);
     isize bytes_written = rwlj_bprint(buf, s);
 
     return rwlj_string_from_ptr(sb->buf, 0, bytes_written);
@@ -3366,7 +4666,8 @@ rwlj_sbprint(rwljString_Builder *sb, rwljString s)
 rwljString
 rwlj_sbprintln(rwljString_Builder *sb, rwljString s)
 {
-    rwljSlice_U8 buf = rwlj_slice(cast(u8 *) sb->buf, sb->len, sb->capacity);
+    rwljSlice_U8 buf =
+        rwlj_slice_from_ptr(cast(u8 *) sb->buf, sb->len, sb->capacity);
     isize bytes_written = rwlj_bprint(buf, s);
 
     if (rwlj_slice_set(&buf, bytes_written, '\n')) {
@@ -3374,6 +4675,118 @@ rwlj_sbprintln(rwljString_Builder *sb, rwljString s)
     }
 
     return rwlj_string_from_ptr(sb->buf, sb->len, bytes_written);
+}
+
+/*
+ *  Time
+ */
+
+#ifdef RWLJ_OS_LINUX
+rwljTime
+rwlj_time_now(void)
+{
+    i32 id = 0;
+
+#if defined(CLOCK_MONOTONIC_RAW)
+    id = CLOCK_MONOTONIC_RAW;
+#elif defined(CLOCK_MONOTONIC)
+    id = CLOCK_MONOTONIC;
+#else
+    rwlj_panic(no_monotonic_clock);
+#endif
+
+    struct timespec timespec = { 0 };
+    if (clock_gettime(id, &timespec) == 0) {
+        return timespec.tv_sec * RWLJ_TIME_SECOND + timespec.tv_nsec;
+    }
+
+    return 0;
+}
+
+i64
+rwlj_time_unix_now(void)
+{
+    struct timespec timespec = { 0 };
+    if (clock_gettime(CLOCK_REALTIME, &timespec) == 0) {
+        return timespec.tv_sec;
+    }
+
+    return 0;
+}
+
+rwljDuration
+rwlj_time_sleep(rwljDuration time)
+{
+    if (time <= 0) {
+        return 0;
+    }
+
+    rwljDuration seconds = time / RWLJ_TIME_SECOND;
+    rwljDuration nano = time % RWLJ_TIME_SECOND;
+
+    struct timespec timespec = { seconds, nano };
+    struct timespec remaining = { 0 };
+    if (clock_nanosleep(CLOCK_MONOTONIC, 0, &timespec, &remaining) == 0) {
+        return 0;
+    }
+
+    return remaining.tv_sec * RWLJ_TIME_SECOND + remaining.tv_nsec;
+}
+#else  // RWLJ_OS_WINDOWS
+rwljTime
+rwlj_time_now(void)
+{
+    struct timespec timespec = { 0 };
+    if (timespec_get(&timespec, TIME_UTC)) {
+        return timespec.tv_sec * RWLJ_TIME_SECOND + timespec.tv_nsec;
+    }
+
+    return 0;
+}
+
+i64
+rwlj_time_unix_now(void)
+{
+    struct timespec timespec = { 0 };
+    if (timespec_get(&timespec, TIME_UTC)) {
+        return timespec.tv_sec;
+    }
+
+    return 0;
+}
+
+// TODO: Implement this
+rwljDuration
+rwlj_time_sleep(rwljDuration time)
+{
+    rwlj_unused(time);
+    rwlj_not_implemented();
+    return 0;
+}
+#endif // RWLJ_OS_WINDOWS
+
+rwljDuration
+rwlj_time_diff(rwljTime t1, rwljTime t2)
+{
+    return t1 - t2;
+}
+
+rwljDuration
+rwlj_time_since(rwljTime t)
+{
+    return rwlj_time_diff(rwlj_time_now(), t);
+}
+
+rwljDuration
+rwlj_time_unix_diff(i64 t1, i64 t2)
+{
+    return t1 - t2;
+}
+
+rwljDuration
+rwlj_time_unix_since(i64 t)
+{
+    return rwlj_time_unix_diff(rwlj_time_unix_now(), t);
 }
 
 /*
@@ -3421,112 +4834,118 @@ rwlj_sbprintln(rwljString_Builder *sb, rwljString s)
 // aliases)
 bool
 __rwlj_testing_expect_value_i64(
-    i64 a,
-    i64 b,
+    i64 value,
+    i64 expected,
     char const *file,
     int line,
     char const *proc
 )
 {
-    if (a != b) {
+    if (value != expected) {
         rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %ld, got %ld", b, a);
+        rwlj_printfln("Expected %ld, got %ld", expected, value);
         return false;
     }
 
     return true;
 }
 
-#define rwlj_testing_expect_value_i64(a, b)                                    \
-    __rwlj_testing_expect_value_i64(a, b, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION)
+#define rwlj_testing_expect_value_i64(value, expected)                         \
+    __rwlj_testing_expect_value_i64(                                           \
+        value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                   \
+    )
 
 bool
 __rwlj_testing_expect_value_u64(
-    u64 a,
-    u64 b,
+    u64 value,
+    u64 expected,
     char const *file,
     int line,
     char const *proc
 )
 {
-    if (a != b) {
+    if (value != expected) {
         rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %lu, got %lu", b, a);
+        rwlj_printfln("Expected %lu, got %lu", expected, value);
         return false;
     }
 
     return true;
 }
 
-#define rwlj_testing_expect_value_u64(a, b)                                    \
-    __rwlj_testing_expect_value_u64(a, b, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION)
+#define rwlj_testing_expect_value_u64(value, expected)                         \
+    __rwlj_testing_expect_value_u64(                                           \
+        value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                   \
+    )
 
 bool
 __rwlj_testing_expect_value_f64(
-    f64 a,
-    f64 b,
+    f64 value,
+    f64 expected,
     char const *file,
     int line,
     char const *proc
 )
 {
-    if (a != b) {
+    if (value != expected) {
         rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %f, got %f", b, a);
+        rwlj_printfln("Expected %f, got %f", expected, value);
         return false;
     }
 
     return true;
 }
 
-#define rwlj_testing_expect_value_f64(a, b)                                    \
-    __rwlj_testing_expect_value_f64(a, b, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION)
+#define rwlj_testing_expect_value_f64(value, expected)                         \
+    __rwlj_testing_expect_value_f64(                                           \
+        value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                   \
+    )
 
 bool
 __rwlj_testing_expect_value_string(
-    rwljString a,
-    rwljString b,
+    rwljString value,
+    rwljString expected,
     char const *file,
     int line,
     char const *proc
 )
 {
-    if (!rwlj_string_are_equal(a, b)) {
+    if (!rwlj_string_are_equal(value, expected)) {
         rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %S, got %S", b, a);
+        rwlj_printfln("Expected %S, got %S", expected, value);
         return false;
     }
 
     return true;
 }
 
-#define rwlj_testing_expect_value_string(a, b)                                 \
+#define rwlj_testing_expect_value_string(value, expected)                      \
     __rwlj_testing_expect_value_string(                                        \
-        a, b, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                              \
+        value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                   \
     )
 
-#define rwlj_testing_expect_value_symbol(a, b)                                 \
+#define rwlj_testing_expect_value_symbol(value, expected)                      \
     do {                                                                       \
-        if (a != b) {                                                          \
-            rwlj_testing_printf("Expected %s, got %s", #b, #a);                \
+        if (value != expected) {                                               \
+            rwlj_testing_printf("Expected %s, got %s", #expected, #value);     \
             success = false;                                                   \
         }                                                                      \
     } while (false)
 
 // clang-format off
-#define __rwlj_testing_expect_value(a, b, file, line, proc)                    \
-    _Generic((a),                                                              \
+#define __rwlj_testing_expect_value(value, expected, file, line, proc)                    \
+    _Generic((value),                                                              \
     i64: __rwlj_testing_expect_value_i64,                                      \
     u64: __rwlj_testing_expect_value_u64,                                      \
     f64: __rwlj_testing_expect_value_f64,                                      \
     rwljString: __rwlj_testing_expect_value_string                             \
-)(a, b, file, line, proc)
+)(value, expected, file, line, proc)
 // clang-format on
 
-#define rwlj_testing_expect_value(a, b)                                        \
+#define rwlj_testing_expect_value(value, expected)                             \
     do {                                                                       \
         if (!__rwlj_testing_expect_value(                                      \
-                a, b, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION                      \
+                value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION           \
             )) {                                                               \
             success = false;                                                   \
         }                                                                      \
