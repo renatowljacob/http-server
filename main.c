@@ -1,3 +1,5 @@
+// TODO: When Windows stops being a PoS OS or Rex releases, test there
+
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -144,6 +146,7 @@ typedef struct URI {
 
 typedef struct File_Data {
     char *os_path; // OS API interop
+    rwljString path;
     rwljString stem;
     rwljString extension;
 } File_Data;
@@ -220,8 +223,10 @@ Newline is_newline(rwljString s);
 Newline skip_newline(rwljString *r);
 void advance_message(rwljString *r, isize offset);
 rwljString get_status_message(Status_Code code);
-void send_response_line(Exchange_Data *e, i32 connection_socket);
-isize send_response(rwljString response, i32 connection_socket);
+rwljSocket_Error
+send_response_line(Exchange_Data *e, rwljSocket_TCP connection_socket);
+rwljSocket_Error
+send_response(rwljString response, rwljSocket_TCP connection_socket);
 
 i32
 main(void)
@@ -229,107 +234,97 @@ main(void)
     rwljArena connection_arena = { 0 };
     rwlj_arena_init_static(&connection_arena, ARENA_SIZE);
 
-    i32 server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_fd == -1) {
-        i32 err = errno;
-        rwlj_debug_printf("Failed to create server socket: %s", strerror(err));
+    rwljSocket_Error socket_err = 0;
+    rwljSocket_TCP server_socket = rwlj_socket_tcp_create(
+        RWLJ_SOCKET_FAMILY_IPV4,
+        &socket_err,
+        .options = RWLJ_SOCKET_OPTION_REUSE_ADDRESS
+    );
+    if (socket_err) {
+        rwlj_debug_printf(
+            "Failed to create server socket: %s", strerror(socket_err)
+        );
 
         return SERVER_ERROR_CREATE_SERVER_SOCKET;
     }
     rwlj_debug_print(STRING("Opened socket"));
 
-    i32 opt = 1;
-    if (setsockopt(
-            server_fd,
-            SOL_SOCKET,
-            SO_REUSEADDR,
-            &opt,
-            cast(socklen_t) rwlj_size_of(opt)
-        ) == -1) {
-        i32 err = errno;
-        rwlj_debug_printf(
-            "Failed to configure server socket: %s", strerror(err)
-        );
+    rwljSocket_Endpoint endpoint = { 0 };
+    rwljSocket_Endpoint_Error endpoint_err = rwlj_socket_endpoint_loopback(
+        RWLJ_SOCKET_FAMILY_IPV4, DEFAULT_PORT, &endpoint
+    );
+    rwlj_assert(endpoint_err == RWLJ_SOCKET_ENDPOINT_ERROR_NONE);
 
-        return SERVER_ERROR_CONFIGURE_SERVER_SOCKET;
-    }
-    rwlj_debug_print(STRING("Set socket"));
-
-    struct sockaddr_in sockaddr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(DEFAULT_PORT),
-        .sin_addr = { .s_addr = htonl(DEFAULT_ADDRESS) },
-    };
-    socklen_t socklen = rwlj_size_of(sockaddr);
-    if (bind(server_fd, cast(struct sockaddr *) & sockaddr, socklen) == -1) {
-        i32 err = errno;
+    socket_err = rwlj_socket_tcp_bind(server_socket, &endpoint);
+    if (socket_err) {
         rwlj_debug_printf(
-            "Failed to bind server socket to address: %s", strerror(err)
+            "Failed to bind server socket to address: %s", strerror(socket_err)
         );
 
         return SERVER_ERROR_BIND_SERVER_SOCKET;
     }
     rwlj_debug_print(STRING("Bound socket"));
 
-    if (listen(server_fd, MAX_REQUESTS) == -1) {
-        i32 err = errno;
+    socket_err = rwlj_socket_tcp_listen(server_socket, MAX_REQUESTS);
+    if (socket_err) {
         rwlj_debug_printf(
-            "Failed to set server socket up for listening: %s", strerror(err)
+            "Failed to set server socket up for listening: %s",
+            strerror(socket_err)
         );
 
         return SERVER_ERROR_LISTEN_SERVER_SOCKET;
     }
-    rwlj_debug_print(STRING("Listened to socket"));
-    rwlj_eprintfln("Listening on port %d.", DEFAULT_PORT);
+    rwlj_eprintfln("Listening on port %d", DEFAULT_PORT);
 
-    rwljArena_Temp temp_connection_arena = { 0 };
-    rwlj_arena_temp_init(&temp_connection_arena, &connection_arena);
-    i32 connection_fd = -1;
-    i32 file_fd = -1;
+    rwljArena_Temp temp_connection_arena =
+        rwlj_arena_temp_begin(&connection_arena);
+    rwljSocket_TCP connection_socket = rwlj_socket_invalid();
+    rwljFile file = rwlj_file_invalid();
     while (true) {
-        rwlj_arena_temp_free_all(&temp_connection_arena);
+        rwlj_arena_temp_end(temp_connection_arena);
 
-        if (file_fd != -1 && close(file_fd) == -1) {
-            i32 err = errno;
-            rwlj_debug_printf("Failed to close file: %s", strerror(err));
-        }
-
-        if (connection_fd != -1) {
-            if (close(connection_fd) == -1) {
-                i32 err = errno;
-                rwlj_debug_printf("Failed to close socket: %s", strerror(err));
+        if (rwlj_socket_is_valid(connection_socket)) {
+            socket_err = rwlj_socket_tcp_close(connection_socket);
+            if (socket_err) {
+                rwlj_debug_printf(
+                    "Failed to close socket: %s", strerror(socket_err)
+                );
             }
             rwlj_debug_print(STRING("Closed connection"));
         }
 
-        if ((connection_fd = accept(
-                 server_fd, cast(struct sockaddr *) & sockaddr, &socklen
-             )) == -1) {
-            i32 err = errno;
+        if (rwlj_file_is_valid(file)) {
+            rwljFile_Error file_err = rwlj_file_close(file);
+            if (file_err) {
+                rwlj_debug_printf(
+                    "Failed to close file: %s", strerror(file_err)
+                );
+            }
+        }
+
+        connection_socket = rwlj_socket_tcp_accept(server_socket, &socket_err);
+        if (socket_err) {
             rwlj_debug_printf(
-                "Failed to create connection socket: %s", strerror(err)
+                "Failed to create connection socket: %s", strerror(socket_err)
             );
 
             break;
         }
-        rwlj_debug_print(STRING("Accepted connection"));
 
         rwljSlice_U8 message_buf = {
             rwlj_arena_alloc(temp_connection_arena.arena, MAX_REQUEST_SIZE),
             MAX_REQUEST_SIZE
         };
-        isize message_size = read(
-            connection_fd, cast(void *) message_buf.data, MAX_REQUEST_SIZE
-        );
-        if (message_size == -1) {
+        isize message_size =
+            rwlj_socket_tcp_recv(connection_socket, message_buf, &socket_err);
+        if (socket_err) {
             // TODO: Send diagnostics to log file as well
-            i32 err = errno;
             rwlj_debug_printf(
-                "Failed to read connection socket: %s", strerror(err)
+                "Failed to read connection socket: %s", strerror(socket_err)
             );
             continue;
         }
-        rwljString message = rwlj_string(message_buf, 0, message_size);
+        rwljString message = rwlj_string(&message_buf, 0, message_size);
 
         // Ignore empty lines preceding request-line
         while (skip_newline(&message)) {
@@ -338,7 +333,8 @@ main(void)
 
         // Init exchange
         Exchange_Data exchange = { 0 };
-        exchange.file.os_path = "index.html";
+        exchange.file.path = STRING("index.html");
+        exchange.file.os_path = exchange.file.path.data;
         exchange.file.stem = STRING("index");
         exchange.file.extension = STRING("html");
         exchange.content_type = CONTENT_TYPE_HTML;
@@ -353,7 +349,7 @@ main(void)
         for (isize i = 0; i < METHOD_COUNT; i += 1) {
             rwljString method = methods[i];
             if (rwlj_string_are_equal(
-                    method, rwlj_string(message, 0, method.len)
+                    method, rwlj_string(&message, 0, method.len)
                 )) {
                 advance_message(&message, method.len);
                 exchange.method = i;
@@ -363,14 +359,14 @@ main(void)
         }
         if (exchange.method == METHOD_NIL) {
             exchange.status_code = STATUS_CODE_NOT_IMPLEMENTED;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
 
         if (message.data[0] != ' ') {
             exchange.status_code = STATUS_CODE_BAD_REQUEST;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
@@ -385,14 +381,14 @@ main(void)
             if (message.data[0] == '*') {
                 if (exchange.method != METHOD_OPTIONS) {
                     exchange.status_code = STATUS_CODE_RESOURCE_NOT_FOUND;
-                    send_response_line(&exchange, connection_fd);
+                    send_response_line(&exchange, connection_socket);
 
                     continue;
                 }
 
                 exchange.uri.kind = URI_KIND_ASTERISK_FORM;
                 len += 1;
-                exchange.uri.path = rwlj_string(message, 0, len);
+                exchange.uri.path = rwlj_string(&message, 0, len);
 
                 goto target_parsing_end;
             }
@@ -409,10 +405,11 @@ main(void)
                 rwljString https_scheme = STRING(HTTPS_SCHEME);
 
                 if ((is_http = rwlj_string_are_equal(
-                         rwlj_string(message, 0, http_scheme.len), http_scheme
+                         rwlj_string(&message, 0, http_scheme.len), http_scheme
                      )) ||
                     (is_https = rwlj_string_are_equal(
-                         rwlj_string(message, 0, https_scheme.len), https_scheme
+                         rwlj_string(&message, 0, https_scheme.len),
+                         https_scheme
                      ))) {
                     exchange.uri.kind = URI_KIND_ABSOLUTE_FORM;
                     exchange.uri.scheme = is_http ? http_scheme : https_scheme;
@@ -423,7 +420,7 @@ main(void)
             if (exchange.uri.kind == URI_KIND_AUTHORITY_FORM &&
                 exchange.method != METHOD_CONNECT) {
                 exchange.status_code = STATUS_CODE_BAD_REQUEST;
-                send_response_line(&exchange, connection_fd);
+                send_response_line(&exchange, connection_socket);
 
                 continue;
             }
@@ -486,7 +483,7 @@ main(void)
 
             // TODO: Set request-line limit and respond with "414 URI Too Long"?
 
-            exchange.target = rwlj_string(message, 0, len);
+            exchange.target = rwlj_string(&message, 0, len);
             advance_message(&message, len);
 
         target_parsing_end:
@@ -497,12 +494,12 @@ main(void)
         if (!rwlj_string_are_equal(exchange.uri.path, STRING("/")) &&
             (exchange.uri.kind == URI_KIND_ORIGIN_FORM ||
              exchange.uri.kind == URI_KIND_ABSOLUTE_FORM)) {
-            rwljArena_Temp temp_arena = { 0 };
-            rwlj_arena_temp_init(&temp_arena, &connection_arena);
+            rwljArena_Temp temp_arena =
+                rwlj_arena_temp_begin(&connection_arena);
 
             // Skip leading directory slash
             rwljString filepath =
-                rwlj_string(exchange.uri.path, 1, exchange.uri.path.len);
+                rwlj_string(&exchange.uri.path, 1, exchange.uri.path.len);
             rwljSlice_String split =
                 rwlj_string_split(filepath, STRING("/"), temp_arena.arena);
 
@@ -516,18 +513,18 @@ main(void)
 
             // Stem
             exchange.file.stem = rwlj_string(
-                basename, 0, basename.len - (exchange.file.extension.len + 1)
+                &basename, 0, basename.len - (exchange.file.extension.len + 1)
             );
+            rwlj_arena_temp_end(temp_arena);
 
-            rwlj_arena_temp_free_all(&temp_arena);
-
+            exchange.file.path = filepath;
             exchange.file.os_path =
                 rwlj_cstring_from_string(filepath, &connection_arena);
         }
 
         if (message.data[0] != ' ') {
             exchange.status_code = STATUS_CODE_BAD_REQUEST;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
@@ -537,7 +534,7 @@ main(void)
         for (isize i = 0; i < PROTOCOL_COUNT; i += 1) {
             rwljString protocol = protocols[i];
             if (rwlj_string_are_equal(
-                    protocol, rwlj_string(message, 0, protocol.len)
+                    protocol, rwlj_string(&message, 0, protocol.len)
                 )) {
                 advance_message(&message, protocol.len);
                 exchange.protocol = i;
@@ -547,7 +544,7 @@ main(void)
         }
         if (exchange.protocol == PROTOCOL_NIL) {
             exchange.status_code = STATUS_CODE_HTTP_VERSION_NOT_SUPPORTED;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
@@ -565,7 +562,7 @@ main(void)
         }
         if (newline_kind == NEWLINE_INVALID || newlines == 0 || newlines == 2) {
             exchange.status_code = STATUS_CODE_BAD_REQUEST;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
@@ -578,11 +575,11 @@ main(void)
 
         newlines = 0;
         do {
-            rwljString key = rwlj_string(message, 0, 0);
+            rwljString key = rwlj_string(&message, 0, 0);
             while (message.data[key.len] != ':' && key.len < message.len) {
                 if (rwlj_is_space(message.data[key.len])) {
                     exchange.status_code = STATUS_CODE_BAD_REQUEST;
-                    send_response_line(&exchange, connection_fd);
+                    send_response_line(&exchange, connection_socket);
 
                     goto connection_loop_continue;
                 }
@@ -594,8 +591,8 @@ main(void)
                 advance_message(&message, 1);
             }
 
-            rwljString value = rwlj_string(message, 0, 0);
-            while (!is_newline(rwlj_string(message, value.len, message.len)) &&
+            rwljString value = rwlj_string(&message, 0, 0);
+            while (!is_newline(rwlj_string(&message, value.len, message.len)) &&
                    value.len < message.len) {
                 value.len += 1;
             }
@@ -609,7 +606,7 @@ main(void)
         } while (newlines == 1);
         if (newlines == 0) {
             exchange.status_code = STATUS_CODE_BAD_REQUEST;
-            send_response_line(&exchange, connection_fd);
+            send_response_line(&exchange, connection_socket);
 
             continue;
         }
@@ -658,23 +655,25 @@ main(void)
         switch (exchange.uri.kind) {
         case URI_KIND_ORIGIN_FORM:
         case URI_KIND_ABSOLUTE_FORM: {
-            file_fd = open(exchange.file.os_path, O_RDONLY);
-            if (file_fd == -1) {
-                i32 err = errno;
-                exchange.status_code = err == ENOENT
+            rwljFile_Error file_err = 0;
+            file = rwlj_file_open(exchange.file.path, O_RDONLY, &file_err);
+            if (file_err) {
+                exchange.status_code = file_err == RWLJ_FILE_ERROR_NOT_FOUND
                                            ? STATUS_CODE_RESOURCE_NOT_FOUND
                                            : STATUS_CODE_INTERNAL_SERVER_ERROR;
-                send_response_line(&exchange, connection_fd);
-                rwlj_debug_printf("Failed to open file: %s", strerror(err));
+                send_response_line(&exchange, connection_socket);
+                rwlj_debug_printf(
+                    "Failed to open file: %s", strerror(file_err)
+                );
 
                 continue;
             }
 
             struct stat metadata = { 0 };
-            if (fstat(file_fd, &metadata) == -1) {
+            if (fstat(rwlj_file_to_fd(file), &metadata) == -1) {
                 i32 err = errno;
                 exchange.status_code = STATUS_CODE_INTERNAL_SERVER_ERROR;
-                send_response_line(&exchange, connection_fd);
+                send_response_line(&exchange, connection_socket);
                 rwlj_debug_printf(
                     "Failed to get file metadata: %s", strerror(err)
                 );
@@ -705,27 +704,32 @@ main(void)
                 "Content-Type: %S\r\n\r\n",
                 content_types[exchange.content_type].value
             );
-            if (send_response(
-                    rwlj_string_builder_to_string(&exchange.string_builder),
-                    connection_fd
-                ) == -1) {
+            socket_err = send_response(
+                rwlj_string_builder_to_string(&exchange.string_builder),
+                connection_socket
+            );
+            if (socket_err) {
                 exchange.status_code = STATUS_CODE_INTERNAL_SERVER_ERROR;
-                send_response_line(&exchange, connection_fd);
+                send_response_line(&exchange, connection_socket);
 
                 continue;
             }
+            exchange.status_code = STATUS_CODE_OK;
             rwlj_debug_print(get_status_message(exchange.status_code));
 
             // Send file
             isize bytes_to_write = metadata.st_size;
             while (bytes_to_write > 0) {
                 isize bytes_written = sendfile(
-                    connection_fd, file_fd, NULL, cast(usize) bytes_to_write
+                    rwlj_socket_to_fd(connection_socket),
+                    rwlj_file_to_fd(file),
+                    NULL,
+                    cast(usize) bytes_to_write
                 );
                 if (bytes_written == -1) {
                     i32 err = errno;
                     exchange.status_code = STATUS_CODE_INTERNAL_SERVER_ERROR;
-                    send_response_line(&exchange, connection_fd);
+                    send_response_line(&exchange, connection_socket);
                     rwlj_debug_printf(
                         "Failed to transfer file to connection socket: %s",
                         strerror(err)
@@ -750,9 +754,11 @@ main(void)
         rwlj_no_op();
     }
 
-    if (close(server_fd) == -1) {
-        i32 err = errno;
-        rwlj_debug_printf("Failed to close server socket: %s", strerror(err));
+    socket_err = rwlj_socket_close(server_socket);
+    if (socket_err) {
+        rwlj_debug_printf(
+            "Failed to close server socket: %s", strerror(socket_err)
+        );
 
         return SERVER_ERROR_CLOSE_SERVER_SOCKET;
     }
@@ -818,8 +824,8 @@ get_status_message(Status_Code code)
     return STRING("");
 }
 
-void
-send_response_line(Exchange_Data *e, i32 connection_socket)
+rwljSocket_Error
+send_response_line(Exchange_Data *e, rwljSocket_TCP connection_socket)
 {
     rwlj_sbprintf(
         &e->string_builder,
@@ -827,25 +833,33 @@ send_response_line(Exchange_Data *e, i32 connection_socket)
         protocols[e->protocol],
         get_status_message(e->status_code)
     );
-    send_response(
+    rwljSocket_Error err = send_response(
         rwlj_string_builder_to_string(&e->string_builder), connection_socket
     );
     rwlj_debug_print(get_status_message(e->status_code));
+
+    return err;
 }
 
-isize
-send_response(rwljString response, i32 connection_socket)
+rwljSocket_Error
+send_response(rwljString response, rwljSocket_TCP connection_socket)
 {
-    if (write(connection_socket, response.data, cast(usize) response.len) ==
-        -1) {
-        i32 err = errno;
+    rwljSocket_Error err = 0;
+    rwlj_socket_tcp_send(
+        connection_socket,
+        rwlj_slice_from_string(&response, 0, response.len),
+        &err
+    );
+    if (err) {
         rwlj_debug_printf("Failed to write to socket: %s", strerror(err));
 
         rwljString s = STRING("HTTP/1.1 500 Internal Server Error\r\n\r\n");
-        write(connection_socket, s.data, cast(usize) s.len);
+        rwlj_socket_tcp_send(
+            connection_socket, rwlj_slice_from_string(&s, 0, s.len), &err
+        );
 
-        return -1;
+        return err;
     }
 
-    return 0;
+    return err;
 }
