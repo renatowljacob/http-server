@@ -28,7 +28,10 @@
 #include <emmintrin.h>
 #endif
 
+#include <arpa/inet.h>
 #include <bits/time.h>
+#include <endian.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <memory.h>
@@ -40,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -65,9 +69,10 @@
 #undef WIN32_LEAN_AND_MEAN
 #undef WIN32_MEAN_AND_LEAN
 #undef VC_EXTRALEAN
-#endif
 
-// TODO: basic Linux/Windows IO and networking
+#include <Ws2tcpip.h>
+#include <winsock2.h>
+#endif
 
 // TODO: pthreads / windows.h (?)
 
@@ -100,11 +105,7 @@
 #define RWLJ_FILE     __FILE__
 #define RWLJ_COUNTER  (__COUNTER__ + 1)
 
-#define rwlj_static_assert_msg(cond, msg) global u8 msg[!!(cond) ? 1 : -1]
-
-#define rwlj_static_assert(cond) rwlj_static_assert_msg(cond, static_assertion)
-
-#define rwlj_panic(msg) rwlj_static_assert_msg(false, msg)
+#define rwlj_static_assert(cond, msg) _Static_assert(cond, msg)
 
 #ifdef RWLJ_OS_LINUX
 typedef int8_t i8;
@@ -126,15 +127,15 @@ typedef signed __int64 i64;
 typedef unsigned __int64 u64;
 #endif
 
-rwlj_static_assert(sizeof(u8) == sizeof(i8));
-rwlj_static_assert(sizeof(u16) == sizeof(i16));
-rwlj_static_assert(sizeof(u32) == sizeof(i32));
-rwlj_static_assert(sizeof(u64) == sizeof(i64));
+rwlj_static_assert(sizeof(u8) == sizeof(i8), "i8 and u8 size mismatch");
+rwlj_static_assert(sizeof(u16) == sizeof(i16), "i16 and u16 size mismatch");
+rwlj_static_assert(sizeof(u32) == sizeof(i32), "i32 and u32 size mismatch");
+rwlj_static_assert(sizeof(u64) == sizeof(i64), "i64 and u64 size mismatch");
 
-rwlj_static_assert(sizeof(u8) == 1);
-rwlj_static_assert(sizeof(u16) == 2);
-rwlj_static_assert(sizeof(u32) == 4);
-rwlj_static_assert(sizeof(u64) == 8);
+rwlj_static_assert(sizeof(i8) == 1, "i8 is not a byte");
+rwlj_static_assert(sizeof(i16) == 2, "i16 is not 2 bytes");
+rwlj_static_assert(sizeof(i32) == 4, "i32 is not 4 bytes");
+rwlj_static_assert(sizeof(i64) == 8, "i64 is not 8 bytes");
 
 typedef intptr_t intptr;
 typedef uintptr_t uintptr;
@@ -142,7 +143,10 @@ typedef ptrdiff_t ptrdiff;
 typedef ptrdiff isize;
 typedef size_t usize;
 
-rwlj_static_assert(sizeof(usize) == sizeof(isize));
+rwlj_static_assert(
+    sizeof(usize) == sizeof(isize),
+    "isize and usize size mismatch"
+);
 
 typedef bool b8;
 typedef i16 b16;
@@ -153,8 +157,8 @@ typedef isize bsize;
 typedef float f32;
 typedef double f64;
 
-rwlj_static_assert(sizeof(f32) == 4);
-rwlj_static_assert(sizeof(f64) == 8);
+rwlj_static_assert(sizeof(f32) == 4, "f32 is not 4 bytes");
+rwlj_static_assert(sizeof(f64) == 8, "f64 is not 8 bytes");
 
 #define RWLJ_U8_MIN 0u
 #define RWLJ_U8_MAX 0xffu
@@ -230,7 +234,7 @@ rwlj_static_assert(sizeof(f64) == 8);
 
 #define rwlj_assert_msg(cond, ...) rwlj_no_op()
 
-#define rwlj_assert_fail(...) rwlj_no_op()
+#define rwlj_panic(...) rwlj_no_op()
 
 #define rwlj_not_implemented() rwlj_no_op()
 #else // RWLJ_DISABLE_ASSERT
@@ -263,11 +267,11 @@ rwlj_static_assert(sizeof(f64) == 8);
         RWLJ_TRAP();                                                           \
     } while (false)
 
-#define rwlj_assert_fail(...) rwlj_assert_msg(false, __VA_ARGS__)
+#define rwlj_panic(...) rwlj_assert_msg(false, __VA_ARGS__)
 
 #define rwlj_not_implemented()                                                 \
-    rwlj_assert_fail(                                                          \
-        "NOT IMPLEMENTED: %s:%d:%s()", RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION     \
+    rwlj_panic(                                                                \
+        "Not implemented: %s:%d:%s()", RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION     \
     )
 #endif // RWLJ_DISABLE_ASSERT
 
@@ -318,6 +322,9 @@ GENERIC_RANGE(isize, Isize);
 #define rwlj_is_alphanumeric(c) (rwlj_is_alpha(c) || rwlj_is_digit(c))
 #define rwlj_is_digit_hex(c)                                                   \
     (rwlj_is_digit(c) || (rwlj_to_upper(c) >= 'A' && rwlj_to_upper(c) <= 'F'))
+
+#define rwlj_defer_loop(begin, end)                                            \
+    for (isize __i__ = ((begin), 0); __i__ != 1; __i__ += 1, (end))
 
 /*
  *  Math
@@ -528,6 +535,8 @@ void __rwlj_arena_init_aligned(
 void *rwlj_arena_alloc_aligned(rwljArena *arena, usize size, usize alignment);
 #define rwlj_arena_alloc(arena, size)                                          \
     rwlj_arena_alloc_aligned(arena, size, RWLJ_DEFAULT_ALIGNMENT)
+#define rwlj_arena_alloc_slice(arena, size)                                    \
+    { rwlj_arena_alloc(arena, cast(usize)(size)), size }
 
 void *rwlj_arena_resize_aligned(
     rwljArena *arena,
@@ -605,6 +614,14 @@ GENERIC_ARRAY(void, Void);
 #define rwlj_slice(slice, start, end)                                          \
     rwlj_slice_from_ptr((slice)->data, (start), (end))
 #define rwlj_slice_from_buf(buf) rwlj_slice_from_ptr(buf, 0, rwlj_count_of(buf))
+#define rwlj_slice_from_string(string, start, end)                             \
+    cast(rwljSlice_U8)                                                         \
+        rwlj_slice_from_ptr(cast(u8 *)(string)->data, (start), (end))
+#define rwlj_slice_from_string16(string, start, end)                           \
+    cast(rwljSlice_U16)                                                        \
+        rwlj_slice_from_ptr(cast(u16 *)(string)->data, (start), (end))
+#define rwlj_slice_from_string_builder(sb, start, end)                         \
+    cast(rwljSlice_U8) rwlj_slice_from_ptr(cast(u8 *)(sb)->buf, (start), (end))
 
 #define rwlj_slice_get(slice, index)                                           \
     (index >= 0 && index < (slice)->len ? (slice)->data[index] : 0)
@@ -667,6 +684,16 @@ GENERIC_ARRAY(void, Void);
         (array)->kind = RWLJ_ARRAY_FIXED;                                      \
         (array)->item_size = rwlj_size_of((array)->data[0]);                   \
         (array)->data = (fixed_array);                                         \
+    } while (false)
+
+#define rwlj_array_init_fixed_from_slice(array, slice)                         \
+    do {                                                                       \
+        (array)->arena = NULL;                                                 \
+        (array)->len = 0;                                                      \
+        (array)->capacity = (slice)->len;                                      \
+        (array)->kind = RWLJ_ARRAY_FIXED;                                      \
+        (array)->item_size = rwlj_size_of((array)->data[0]);                   \
+        (array)->data = (slice)->data;                                         \
     } while (false)
 
 #define rwlj_array_get(array, index) rwlj_slice_get(array, index)
@@ -778,7 +805,7 @@ void rwlj_insertion_sort(
 );
 
 /*
- *  Strings
+ *  String Type
  */
 
 typedef struct rwljString {
@@ -799,8 +826,10 @@ GENERIC_ARRAY(rwljString16, String16);
     {                                                                          \
         cast(char *) & (ptr)[start], rwlj_max((end) - (start), 0)              \
     }
-#define rwlj_string(str, start, end)  rwlj_string_from_ptr(str.data, start, end)
+#define rwlj_string(string, start, end)                                        \
+    rwlj_string_from_ptr((string)->data, start, end)
 #define rwlj_string_from_slice(slice) rwlj_string(slice, 0, (slice)->len)
+#define rwlj_string_is_empty(string)  ((string)->len == 0)
 
 /*
  *  UTF-8
@@ -886,11 +915,13 @@ typedef usize rwljFile_Flags;
 typedef union rwljFile_Descriptor {
     void *p;
     uintptr u;
-    intptr i;
+    i32 i;
 } rwljFile_Descriptor;
 
+// TODO: Since we allocate the filename anyways, put it in the struct alongside
+// the allocator (once I implement an allocator interface)
 typedef struct rwljFile {
-    rwljFile_Descriptor handle;
+    rwljFile_Descriptor fd;
 } rwljFile;
 
 enum rwljFile_Standard {
@@ -901,19 +932,408 @@ enum rwljFile_Standard {
 };
 typedef isize rwljFile_Standard;
 
+enum rwljFile_Error {
+    RWLJ_FILE_ERROR_NONE = 0,
+#ifdef RWLJ_OS_LINUX
+    RWLJ_FILE_ERROR_INTERRUPTED = EINTR,
+    RWLJ_FILE_ERROR_ACCESS_DENIED = EACCES,
+    RWLJ_FILE_ERROR_BAD_ADDRESS = EFAULT,
+    RWLJ_FILE_ERROR_INVALID_ARGUMENT = EINVAL,
+    RWLJ_FILE_ERROR_INVALID_ENCODING = EILSEQ,
+    RWLJ_FILE_ERROR_TOO_MANY_OPEN_FILES = EMFILE,
+    RWLJ_FILE_ERROR_BAD_HANDLE = EBADF,
+    RWLJ_FILE_ERROR_ALREADY_EXISTS = EEXIST,
+    RWLJ_FILE_ERROR_NOT_FOUND = ENOENT,
+    RWLJ_FILE_ERROR_NOT_DIRECTORY = ENOTDIR,
+    RWLJ_FILE_ERROR_NAME_TOO_LONG = ENAMETOOLONG,
+    RWLJ_FILE_ERROR_RESOURCE_BUSY = EBUSY,
+    RWLJ_FILE_ERROR_OUT_OF_MEMORY = ENOMEM,
+    RWLJ_FILE_ERROR_NO_SPACE = ENOSPC,
+    RWLJ_FILE_ERROR_READ_ONLY = EROFS,
+    RWLJ_FILE_ERROR_FILE_TOO_LARGE = EFBIG,
+    RWLJ_FILE_ERROR_QUOTA_EXCEEDED = EDQUOT,
+    RWLJ_FILE_ERROR_TOO_MANY_SYMBOLIC_LINKS = ELOOP,
+    RWLJ_FILE_ERROR_BROKEN_PIPE = EPIPE,
+    RWLJ_FILE_ERROR_IO = EIO,
+#else // RWLJ_OS_WINDOWS
+    RWLJ_FILE_ERROR_INTERRUPTED = ERROR_OPERATION_ABORTED,
+    RWLJ_FILE_ERROR_ACCESS_DENIED = ERROR_ACCESS_DENIED,
+    RWLJ_FILE_ERROR_BAD_ADDRESS = ERROR_NOACCESS,
+    RWLJ_FILE_ERROR_INVALID_ARGUMENT = ERROR_INVALID_PARAMETER,
+    RWLJ_FILE_ERROR_INVALID_ENCODING = ERROR_NO_UNICODE_TRANSLATION,
+    RWLJ_FILE_ERROR_TOO_MANY_OPEN_FILES = ERROR_TOO_MANY_OPEN_FILES,
+    RWLJ_FILE_ERROR_BAD_HANDLE = ERROR_INVALID_HANDLE,
+    RWLJ_FILE_ERROR_ALREADY_EXISTS = ERROR_FILE_EXISTS,
+    RWLJ_FILE_ERROR_NOT_FOUND = ERROR_FILE_NOT_FOUND,
+    RWLJ_FILE_ERROR_NOT_DIRECTORY = ERROR_DIRECTORY,
+    RWLJ_FILE_ERROR_NAME_TOO_LONG = ERROR_FILENAME_EXCED_RANGE,
+    RWLJ_FILE_ERROR_RESOURCE_BUSY = ERROR_SHARING_VIOLATION,
+    RWLJ_FILE_ERROR_OUT_OF_MEMORY = ERROR_NOT_ENOUGH_MEMORY,
+    RWLJ_FILE_ERROR_NO_SPACE = ERROR_DISK_FULL,
+    RWLJ_FILE_ERROR_READ_ONLY = ERROR_WRITE_PROTECT,
+    RWLJ_FILE_ERROR_FILE_TOO_LARGE = ERROR_FILE_TOO_LARGE,
+    RWLJ_FILE_ERROR_QUOTA_EXCEEDED = ERROR_DISK_FULL,
+    RWLJ_FILE_ERROR_TOO_MANY_SYMBOLIC_LINKS = ERROR_CANT_RESOLVE_FILENAME,
+    RWLJ_FILE_ERROR_BROKEN_PIPE = ERROR_BROKEN_PIPE,
+    RWLJ_FILE_ERROR_IO = ERROR_IO_DEVICE,
+#endif
+};
+typedef i32 rwljFile_Error;
+
 rwljFile __rwlj_file_standard[RWLJ_FILE_STANDARD_COUNT] = { 0 };
 bool __rwlj_file_standard_is_set = false;
 
+#ifdef RWLJ_OS_LINUX
+#define rwlj_file_invalid()      { .fd.i = -1 }
+#define rwlj_fd_invalid()        { .i = -1 }
+#define rwlj_fd_get(fd)          ((fd).i)
+#define rwlj_fd_is_valid(fd)     (rwlj_fd_get(fd) != -1)
+#define rwlj_file_to_fd(file)    ((file).fd.i)
+#define rwlj_file_is_valid(file) (rwlj_file_to_fd(file) != -1)
+#else // RWLJ_OS_WINDOWS
+#define rwlj_file_invalid()      { .fd.p = INVALID_HANDLE_VALUE }
+#define rwlj_fd_invalid()        { .p = INVALID_HANDLE_VALUE }
+#define rwlj_fd_get(fd)          ((fd).u)
+#define rwlj_fd_is_valid(fd)     (rwlj_fd_get(fd) != INVALID_HANDLE_VALUE)
+#define rwlj_file_to_fd(file)    ((file).fd.p)
+#define rwlj_file_is_valid(file) (rwlj_file_to_fd(file) != INVALID_HANDLE_VALUE)
+#endif
+
 rwljFile *rwlj_get_file_standard(rwljFile_Standard std);
-rwljFile rwlj_file_open(rwljString path, rwljFile_Flags flags);
-isize rwlj_file_write(rwljFile file, rwljSlice_U8 slice);
-isize rwlj_file_read(rwljFile file, rwljSlice_U8 slice);
-void rwlj_file_close(rwljFile file);
-bool rwlj_file_delete(rwljString path);
+rwljFile
+rwlj_file_open(rwljString path, rwljFile_Flags flags, rwljFile_Error *error);
+isize rwlj_file_write(rwljFile file, rwljSlice_U8 slice, rwljFile_Error *error);
+isize rwlj_file_read(rwljFile file, rwljSlice_U8 slice, rwljFile_Error *error);
+rwljFile_Error rwlj_file_close(rwljFile file);
+rwljFile_Error rwlj_file_delete(rwljString path);
+
+/*
+ *  Sockets
+ */
+
+// TODO: Actually make a socket just a struct containing a file descriptor and
+// cast the others to it?
+
+typedef struct rwljSocket_Unix {
+    rwljFile_Descriptor fd;
+} rwljSocket_Unix;
+
+typedef struct rwljSocket_TCP {
+    rwljFile_Descriptor fd;
+} rwljSocket_TCP;
+
+typedef struct rwljSocket_UDP {
+    rwljFile_Descriptor fd;
+} rwljSocket_UDP;
+
+enum rwljSocket_Family {
+    RWLJ_SOCKET_FAMILY_IPV4,
+    RWLJ_SOCKET_FAMILY_IPV6,
+    RWLJ_SOCKET_FAMILY_UNIX,
+};
+typedef isize rwljSocket_Family;
+
+enum rwljSocket_Type {
+    RWLJ_SOCKET_TYPE_STREAM,
+    RWLJ_SOCKET_TYPE_DATAGRAM,
+};
+typedef isize rwljSocket_Type;
+
+enum rwljSocket_Protocol {
+    RWLJ_SOCKET_PROTOCOL_TCP,
+    RWLJ_SOCKET_PROTOCOL_UDP,
+};
+typedef isize rwljSocket_Protocol;
+
+enum rwljSocket_Shutdown {
+    RWLJ_SOCKET_SHUTDOWN_RECV,
+    RWLJ_SOCKET_SHUTDOWN_SEND,
+    RWLJ_SOCKET_SHUTDOWN_BOTH,
+};
+typedef isize rwljSocket_Shutdown;
+
+enum rwljSocket_Option {
+    RWLJ_SOCKET_OPTION_BROADCAST = rwlj_bit(0),
+    RWLJ_SOCKET_OPTION_KEEP_ALIVE = rwlj_bit(1),
+    RWLJ_SOCKET_OPTION_LINGER = rwlj_bit(2),
+    RWLJ_SOCKET_OPTION_REUSE_ADDRESS = rwlj_bit(3),
+    RWLJ_SOCKET_OPTION_NON_BLOCKING = rwlj_bit(4),
+    RWLJ_SOCKET_OPTION_CLOSE_ON_EXEC = rwlj_bit(5),
+};
+typedef isize rwljSocket_Option;
+
+enum rwljSocket_Error {
+    RWLJ_SOCKET_ERROR_NONE = 0,
+#ifdef RWLJ_OS_LINUX
+    RWLJ_SOCKET_ERROR_INTERRUPTED = EINTR,
+    RWLJ_SOCKET_ERROR_ACCESS_DENIED = EACCES,
+    RWLJ_SOCKET_ERROR_BAD_ADDRESS = EFAULT,
+    RWLJ_SOCKET_ERROR_INVALID_ARGUMENT = EINVAL,
+    RWLJ_SOCKET_ERROR_TOO_MANY_OPEN_FILES = EMFILE,
+    RWLJ_SOCKET_ERROR_WOULD_BLOCK = EWOULDBLOCK,
+    RWLJ_SOCKET_ERROR_IN_PROGRESS = EINPROGRESS,
+    RWLJ_SOCKET_ERROR_ALREADY_IN_PROGRESS = EALREADY,
+    RWLJ_SOCKET_ERROR_NOT_SOCKET = ENOTSOCK,
+    RWLJ_SOCKET_ERROR_DESTINATION_REQUIRED = EDESTADDRREQ,
+    RWLJ_SOCKET_ERROR_MESSAGE_TOO_LARGE = EMSGSIZE,
+    RWLJ_SOCKET_ERROR_PROTOCOL_TYPE = EPROTOTYPE,
+    RWLJ_SOCKET_ERROR_PROTOCOL_OPTION = ENOPROTOOPT,
+    RWLJ_SOCKET_ERROR_PROTOCOL_NOT_SUPPORTED = EPROTONOSUPPORT,
+    RWLJ_SOCKET_ERROR_SOCKET_TYPE_NOT_SUPPORTED = ESOCKTNOSUPPORT,
+    RWLJ_SOCKET_ERROR_OPERATION_NOT_SUPPORTED = EOPNOTSUPP,
+    RWLJ_SOCKET_ERROR_ADDRESS_FAMILY_NOT_SUPPORTED = EAFNOSUPPORT,
+    RWLJ_SOCKET_ERROR_ADDRESS_IN_USE = EADDRINUSE,
+    RWLJ_SOCKET_ERROR_ADDRESS_NOT_AVAILABLE = EADDRNOTAVAIL,
+    RWLJ_SOCKET_ERROR_NETWORK_DOWN = ENETDOWN,
+    RWLJ_SOCKET_ERROR_NETWORK_UNREACHABLE = ENETUNREACH,
+    RWLJ_SOCKET_ERROR_NETWORK_RESET = ENETRESET,
+    RWLJ_SOCKET_ERROR_CONNECTION_ABORTED = ECONNABORTED,
+    RWLJ_SOCKET_ERROR_CONNECTION_RESET = ECONNRESET,
+    RWLJ_SOCKET_ERROR_NO_BUFFER_SPACE = ENOBUFS,
+    RWLJ_SOCKET_ERROR_IS_CONNECTED = EISCONN,
+    RWLJ_SOCKET_ERROR_NOT_CONNECTED = ENOTCONN,
+    RWLJ_SOCKET_ERROR_SHUTDOWN = ESHUTDOWN,
+    RWLJ_SOCKET_ERROR_TOO_MANY_REFERENCES = ETOOMANYREFS,
+    RWLJ_SOCKET_ERROR_TIMED_OUT = ETIMEDOUT,
+    RWLJ_SOCKET_ERROR_CONNECTION_REFUSED = ECONNREFUSED,
+    RWLJ_SOCKET_ERROR_HOST_DOWN = EHOSTDOWN,
+    RWLJ_SOCKET_ERROR_HOST_UNREACHABLE = EHOSTUNREACH,
+#else // RWLJ_OS_WINDOWS
+    RWLJ_SOCKET_ERROR_INTERRUPTED = WSAEINTR,
+    RWLJ_SOCKET_ERROR_ACCESS_DENIED = WSAEACCES,
+    RWLJ_SOCKET_ERROR_BAD_ADDRESS = WSAEFAULT,
+    RWLJ_SOCKET_ERROR_INVALID_ARGUMENT = WSAEINVAL,
+    RWLJ_SOCKET_ERROR_TOO_MANY_OPEN_FILES = WSAEMFILE,
+    RWLJ_SOCKET_ERROR_WOULD_BLOCK = WSAEWOULDBLOCK,
+    RWLJ_SOCKET_ERROR_IN_PROGRESS = WSAEINPROGRESS,
+    RWLJ_SOCKET_ERROR_ALREADY_IN_PROGRESS = WSAEALREADY,
+    RWLJ_SOCKET_ERROR_NOT_SOCKET = WSAENOTSOCK,
+    RWLJ_SOCKET_ERROR_DESTINATION_REQUIRED = WSAEDESTADDRREQ,
+    RWLJ_SOCKET_ERROR_MESSAGE_TOO_LARGE = WSAEMSGSIZE,
+    RWLJ_SOCKET_ERROR_PROTOCOL_TYPE = WSAEPROTOTYPE,
+    RWLJ_SOCKET_ERROR_PROTOCOL_OPTION = WSAENOPROTOOPT,
+    RWLJ_SOCKET_ERROR_PROTOCOL_NOT_SUPPORTED = WSAEPROTONOSUPPORT,
+    RWLJ_SOCKET_ERROR_SOCKET_TYPE_NOT_SUPPORTED = WSAESOCKTNOSUPPORT,
+    RWLJ_SOCKET_ERROR_OPERATION_NOT_SUPPORTED = WSAEOPNOTSUPP,
+    RWLJ_SOCKET_ERROR_ADDRESS_FAMILY_NOT_SUPPORTED = WSAEAFNOSUPPORT,
+    RWLJ_SOCKET_ERROR_ADDRESS_IN_USE = WSAEADDRINUSE,
+    RWLJ_SOCKET_ERROR_ADDRESS_NOT_AVAILABLE = WSAEADDRNOTAVAIL,
+    RWLJ_SOCKET_ERROR_NETWORK_DOWN = WSAENETDOWN,
+    RWLJ_SOCKET_ERROR_NETWORK_UNREACHABLE = WSAENETUNREACH,
+    RWLJ_SOCKET_ERROR_NETWORK_RESET = WSAENETRESET,
+    RWLJ_SOCKET_ERROR_CONNECTION_ABORTED = WSAECONNABORTED,
+    RWLJ_SOCKET_ERROR_CONNECTION_RESET = WSAECONNRESET,
+    RWLJ_SOCKET_ERROR_NO_BUFFER_SPACE = WSAENOBUFS,
+    RWLJ_SOCKET_ERROR_IS_CONNECTED = WSAEISCONN,
+    RWLJ_SOCKET_ERROR_NOT_CONNECTED = WSAENOTCONN,
+    RWLJ_SOCKET_ERROR_SHUTDOWN = WSAESHUTDOWN,
+    RWLJ_SOCKET_ERROR_TOO_MANY_REFERENCES = WSAETOOMANYREFS,
+    RWLJ_SOCKET_ERROR_TIMED_OUT = WSAETIMEDOUT,
+    RWLJ_SOCKET_ERROR_CONNECTION_REFUSED = WSAECONNREFUSED,
+    RWLJ_SOCKET_ERROR_HOST_DOWN = WSAEHOSTDOWN,
+    RWLJ_SOCKET_ERROR_HOST_UNREACHABLE = WSAEHOSTUNREACH,
+#endif
+};
+typedef i32 rwljSocket_Error;
+
+struct rwljSocket_Option_Args {
+    rwljSocket_Option options;
+    i32 linger_seconds;
+};
+
+#define RWLJ_IPV6_MAX_ADDRESS_PORT_LEN 47
+#define RWLJ_IPV4_MAX_ADDRESS_PORT_LEN 21
+#define RWLJ_IPV6_MAX_ADDRESS_LEN      39
+#define RWLJ_IPV4_MAX_ADDRESS_LEN      15
+
+typedef struct rwljSocket_Endpoint {
+    u16 port;
+    rwljSocket_Family kind;
+    union {
+        union {
+            u32 u32;
+            u16 u16[2];
+            u8 u8[4];
+        } IPV4;
+        union {
+            u8 u8[16];
+            u16 u16[8];
+            u32 u32[4];
+            u64 u64[2];
+        } IPV6;
+    };
+} rwljSocket_Endpoint;
+
+#define RWLJ_SOCKET_IPV4_LOOPBACK { 127, 0, 0, 1 }
+#define RWLJ_SOCKET_IPV6_LOOPBACK { [7] = 1 }
+
+void rwlj_socket_begin(void);
+void rwlj_socket_end(void);
+
+#define rwlj_socket_network_byte_order_u32(x) htonl(x)
+#define rwlj_socket_host_byte_order_u32(x)    ntohl(x)
+#define rwlj_socket_network_byte_order_u16(x) htons(x)
+#define rwlj_socket_host_byte_order_u16(x)    ntohl(x)
+
+#ifdef RWLJ_OS_LINUX
+#define rwlj_socket_invalid()              { .fd.i = -1 }
+#define rwlj_socket_to_fd(socket)          ((socket).fd.i)
+#define rwlj_socket_assign_fd(socket, _fd) ((socket).fd.i = (_fd))
+#define rwlj_socket_is_valid(socket)       (rwlj_socket_to_fd(socket) != -1)
+#else // RWLJ_OS_WINDOWS
+#define rwlj_socket_invalid()              { .fd.u = INVALID_SOCKET }
+#define rwlj_socket_to_fd(socket)          ((socket).fd.u)
+#define rwlj_socket_assign_fd(socket, _fd) ((socket).fd.u = (_fd))
+#define rwlj_socket_is_valid(socket)                                           \
+    (rwlj_socket_to_fd(socket) != INVALID_SOCKET)
+#endif
+
+rwljSocket_TCP __rwlj_socket_tcp_create(
+    rwljSocket_Family family,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+);
+#define rwlj_socket_tcp_create(family, error, ...)                             \
+    __rwlj_socket_tcp_create(                                                  \
+        family,                                                                \
+        error,                                                                 \
+        cast(struct rwljSocket_Option_Args){ .options = 0, __VA_ARGS__ }       \
+    )
+
+rwljSocket_UDP __rwlj_socket_udp_create(
+    rwljSocket_Family family,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+);
+#define rwlj_socket_udp_create(family, error, ...)                             \
+    __rwlj_socket_udp_create(                                                  \
+        family,                                                                \
+        error,                                                                 \
+        cast(struct rwljSocket_Option_Args){ .options = 0, __VA_ARGS__ }       \
+    )
+
+rwljSocket_Unix
+rwlj_socket_unix_create(rwljSocket_Type type, rwljSocket_Error *error);
+
+rwljSocket_Error __rwlj_socket_set_option(
+    rwljFile_Descriptor socket_fd,
+    struct rwljSocket_Option_Args
+);
+#define rwlj_socket_set_option(socket, ...)                                    \
+    __rwlj_socket_set_option(                                                  \
+        socket,                                                                \
+        cast(struct rwljSocket_Option_Args){ .options = 0, __VA_ARGS__ }       \
+    )
+
+enum rwljSocket_Endpoint_Error {
+    RWLJ_SOCKET_ENDPOINT_ERROR_NONE = 0,
+    RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS,
+    RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_PORT,
+    RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_FAMILY,
+};
+typedef isize rwljSocket_Endpoint_Error;
+
+rwljSocket_Endpoint_Error
+rwlj_socket_endpoint_from_string(rwljString s, rwljSocket_Endpoint *endpoint);
+rwljSocket_Endpoint_Error rwlj_socket_endpoint_from_string_port(
+    rwljString s,
+    u16 port,
+    rwljSocket_Endpoint *endpoint
+);
+rwljSocket_Endpoint_Error rwlj_socket_endpoint_loopback(
+    rwljSocket_Family family,
+    u16 port,
+    rwljSocket_Endpoint *endpoint
+);
+
+rwljSocket_Error
+rwlj_socket_tcp_connect(rwljSocket_TCP socket, rwljSocket_Endpoint const *to);
+rwljSocket_Error
+rwlj_socket_udp_connect(rwljSocket_UDP socket, rwljSocket_Endpoint const *to);
+// clang-format off
+#define rwlj_socket_connect(socket, to)                                        \
+    _Generic((socket),                                                         \
+        rwljSocket_TCP: rwlj_socket_tcp_connect,                               \
+        rwljSocket_UDP: rwlj_socket_udp_connect                                \
+)(socket, to)
+// clang-format on
+
+rwljSocket_Error
+rwlj_socket_tcp_bind(rwljSocket_TCP socket, rwljSocket_Endpoint const *to);
+rwljSocket_Error
+rwlj_socket_udp_bind(rwljSocket_UDP socket, rwljSocket_Endpoint const *to);
+// clang-format off
+#define rwlj_socket_bind(socket, to)                                           \
+    _Generic((socket),                                                         \
+        rwljSocket_TCP: rwlj_socket_tcp_bind,                                  \
+        rwljSocket_UDP: rwlj_socket_udp_bind                                   \
+)(socket, to)
+// clang-format on
+
+rwljSocket_Error
+rwlj_socket_tcp_listen(rwljSocket_TCP socket, isize connections);
+
+rwljSocket_TCP rwlj_socket_tcp_accept_peer(
+    rwljSocket_TCP socket,
+    rwljSocket_Endpoint *peer,
+    rwljSocket_Error *error
+);
+rwljSocket_TCP
+rwlj_socket_tcp_accept(rwljSocket_TCP socket, rwljSocket_Error *error);
+
+isize rwlj_socket_tcp_recv(
+    rwljSocket_TCP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Error *error
+);
+isize rwlj_socket_tcp_send(
+    rwljSocket_TCP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Error *error
+);
+
+isize rwlj_socket_udp_recv(
+    rwljSocket_UDP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Endpoint *from,
+    rwljSocket_Error *error
+);
+isize rwlj_socket_udp_send(
+    rwljSocket_UDP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Endpoint const *to,
+    rwljSocket_Error *error
+);
+
+isize rwlj_socket_transmit(rwljFile_Descriptor dst, rwljFile src);
+
+rwljSocket_Error
+rwlj_socket_tcp_shutdown(rwljSocket_TCP socket, rwljSocket_Shutdown end);
+rwljSocket_Error
+rwlj_socket_udp_shutdown(rwljSocket_UDP socket, rwljSocket_Shutdown end);
+// clang-format off
+#define rwlj_socket_shutdown(socket, end)                                      \
+    _Generic((socket),                                                         \
+        rwljSocket_TCP: rwlj_socket_tcp_shutdown,                              \
+        rwljSocket_UDP: rwlj_socket_udp_shutdown                               \
+)(socket, end)
+// clang-format on
+
+rwljSocket_Error rwlj_socket_tcp_close(rwljSocket_TCP socket);
+rwljSocket_Error rwlj_socket_udp_close(rwljSocket_UDP socket);
+// clang-format off
+#define rwlj_socket_close(socket)                                              \
+    _Generic((socket),                                                         \
+        rwljSocket_TCP: rwlj_socket_tcp_close,                                 \
+        rwljSocket_UDP: rwlj_socket_udp_close                                  \
+)(socket)
+// clang-format on
 
 /*
  *  rwljString procedures
  */
+
+isize rwlj_string_write(rwljSlice_U8 buf, rwljString s);
 
 bsize __rwlj_string_compare(rwljString a, rwljString b, bool sensitive);
 #define rwlj_string_compare(a, b)             __rwlj_string_compare(a, b, true)
@@ -933,6 +1353,13 @@ isize __rwlj_string_index(rwljString s, rwljString substr, bool sensitive);
 #define rwlj_string_index(s, substr) __rwlj_string_index(s, substr, true)
 #define rwlj_string_index_insensitive(s, substr)                               \
     __rwlj_string_index(s, substr, false)
+
+isize
+__rwlj_string_index_reverse(rwljString s, rwljString substr, bool sensitive);
+#define rwlj_string_index_reverse(s, substr)                                   \
+    __rwlj_string_index_reverse(s, substr, true)
+#define rwlj_string_index_insensitive_reverse(s, substr)                       \
+    __rwlj_string_index_reverse(s, substr, false)
 
 isize __rwlj_string_count(rwljString s, rwljString substr, bool sensitive);
 #define rwlj_string_count(s, substr) __rwlj_string_count(s, substr, true)
@@ -960,20 +1387,21 @@ rwljString rwlj_string_reverse(rwljString s, rwljArena *arena);
 char *rwlj_cstring_from_string(rwljString s, rwljArena *arena);
 isize rwlj_cstring_len(const char *string, isize max_len);
 
+// Conversion procedures
+
+isize rwlj_conv_string_from_i64(rwljSlice_U8 buf, i64 number);
+isize rwlj_conv_string_from_u64(rwljSlice_U8 buf, u64 number, u8 fmt);
+isize
+rwlj_conv_string_from_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision);
+
+i64 rwlj_conv_i64_from_string(rwljString buf, bool *ok);
+u64 rwlj_conv_u64_from_string(rwljString s, u8 fmt, bool *ok);
+u64 rwlj_conv_u64_from_string_prefix(rwljString buf, bool *ok);
+f64 rwlj_conv_f64_from_string(rwljString buf, bool *ok);
+
 // Formatting procudures
 
 // TODO: Implement time formatting
-
-#define rwlj_string_from_fmt(slice, ...)                                       \
-    cast(rwljString)                                                           \
-    {                                                                          \
-        cast(char *)(slice)->data, rwlj_bprintf(*(slice), __VA_ARGS__)         \
-    }
-
-isize rwlj_write_i64(rwljSlice_U8 buf, i64 number);
-isize rwlj_write_u64(rwljSlice_U8 buf, u64 number, u8 fmt);
-isize rwlj_write_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision);
-isize rwlj_write_string(rwljSlice_U8 buf, rwljString s);
 
 internal isize __rwlj_bprintf_va(
     rwljSlice_U8 buf,
@@ -983,6 +1411,12 @@ internal isize __rwlj_bprintf_va(
 );
 isize rwlj_bprintf(rwljSlice_U8 buf, const char *fmt, ...);
 isize rwlj_bprintfln(rwljSlice_U8 buf, const char *fmt, ...);
+
+#define rwlj_string_from_fmt(slice, ...)                                       \
+    cast(rwljString)                                                           \
+    {                                                                          \
+        cast(char *)(slice)->data, rwlj_bprintf(*(slice), __VA_ARGS__)         \
+    }
 
 internal isize __rwlj_fprintf_va(
     rwljFile file,
@@ -1456,7 +1890,7 @@ __rwlj_arena_init_aligned(
 
     switch (cast(enum rwljArena_Kind) kind) {
     default: {
-        rwlj_assert_fail("invalid Arena_Kind: %ld", kind);
+        rwlj_panic("invalid Arena_Kind: %ld", kind);
     }
     case RWLJ_ARENA_STATIC: {
         if (reserve_size == 0) {
@@ -1494,6 +1928,7 @@ __rwlj_arena_init_aligned(
     }
     case RWLJ_ARENA_BUFFER: {
         rwlj_assert(backing_buf != NULL);
+        rwlj_assert(reserve_size >= RWLJ_MEMORY_BUFFER_HEADER);
 
         arena->kind = kind;
         arena->buf = backing_buf;
@@ -1522,7 +1957,7 @@ rwlj_arena_alloc_aligned(rwljArena *arena, usize size, usize alignment)
     void *allocation = rwlj_memory_buffer_alloc(arena->buf, size, alignment);
     switch (cast(enum rwljArena_Kind) arena->kind) {
     default: {
-        rwlj_assert_fail("Invalid rwljArena_Kind");
+        rwlj_panic("Invalid rwljArena_Kind");
 
         break;
     }
@@ -1796,8 +2231,8 @@ rwlj_unicode_is_surrogate(rwljRune rune)
 // clang-format off
 
 // Leading byte table lookup. If 0xC1, it's an ASCII byte. If 0xF1, it's a
-// invalid byte. Otherwise, a byte whose valid range is encoded in the first 4
-// bits, while its codepoint size is in the last 4
+// invalid byte. Otherwise, a byte whose valid range and codepoint size is
+// encoded in the first and last 4 bits respectively
 u8 const __rwlj_leading_type[256] = {
 	[0x00] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
 	[0x10] = 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1,
@@ -2262,20 +2697,24 @@ rwljFile *
 rwlj_get_file_standard(rwljFile_Standard std)
 {
     if (!__rwlj_file_standard_is_set) {
-        __rwlj_file_standard[RWLJ_STDIN].handle.i = RWLJ_STDIN;
-        __rwlj_file_standard[RWLJ_STDOUT].handle.i = RWLJ_STDOUT;
-        __rwlj_file_standard[RWLJ_STDERR].handle.i = RWLJ_STDERR;
+        __rwlj_file_standard[RWLJ_STDIN].fd.i = RWLJ_STDIN;
+        __rwlj_file_standard[RWLJ_STDOUT].fd.i = RWLJ_STDOUT;
+        __rwlj_file_standard[RWLJ_STDERR].fd.i = RWLJ_STDERR;
     }
 
     return &__rwlj_file_standard[std];
 }
 
 rwljFile
-rwlj_file_open(rwljString path, rwljFile_Flags flags)
+rwlj_file_open(rwljString path, rwljFile_Flags flags, rwljFile_Error *error)
 {
-    rwljFile file = { { .i = -1 } };
+    rwljFile file = rwlj_file_invalid();
 
     if (path.data == NULL || path.len == 0) {
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
         return file;
     }
 
@@ -2311,73 +2750,124 @@ rwlj_file_open(rwljString path, rwljFile_Flags flags)
     rwlj_memory_copy(filename, path.data, cast(usize) path.len);
     filename[path.len] = '\0';
 
-    file.handle.i = open(filename, file_flags, 0644);
+    rwljFile_Error err = 0;
+    file.fd.i = open(filename, file_flags, 0644);
+    if (!rwlj_file_is_valid(file)) {
+        err = errno;
+    }
 
     free(filename);
+
+    if (error != NULL) {
+        *error = err;
+    }
 
     return file;
 }
 
 isize
-rwlj_file_write(rwljFile file, rwljSlice_U8 slice)
+rwlj_file_write(rwljFile file, rwljSlice_U8 slice, rwljFile_Error *error)
 {
     if (slice.data == NULL || slice.len < 0) {
-        return -1;
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
+        return 0;
     }
 
-    return write(cast(i32) file.handle.i, slice.data, cast(usize) slice.len);
+    rwljFile_Error err = 0;
+    isize res = write(file.fd.i, slice.data, cast(usize) slice.len);
+    if (res == -1) {
+        err = errno;
+        res = 0;
+    }
+
+    if (error != NULL) {
+        *error = err;
+    }
+
+    return res;
 }
 
 isize
-rwlj_file_read(rwljFile file, rwljSlice_U8 slice)
+rwlj_file_read(rwljFile file, rwljSlice_U8 slice, rwljFile_Error *error)
 {
     if (slice.data == NULL || slice.len < 0) {
-        return -1;
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
+        return 0;
     }
 
-    return read(cast(i32) file.handle.i, slice.data, cast(usize) slice.len);
+    rwljFile_Error err = 0;
+    isize res = read(file.fd.i, slice.data, cast(usize) slice.len);
+    if (res == -1) {
+        err = errno;
+        res = 0;
+    }
+
+    if (error != NULL) {
+        *error = err;
+    }
+
+    return res;
 }
 
-void
+rwljFile_Error
 rwlj_file_close(rwljFile file)
 {
-    close(cast(i32) file.handle.i);
+    rwljFile_Error err = 0;
+    i32 res = close(file.fd.i);
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
 }
 
-bool
+rwljFile_Error
 rwlj_file_delete(rwljString path)
 {
     char *filename = malloc(cast(usize) path.len + 1);
     rwlj_memory_copy(filename, path.data, cast(usize) path.len);
     filename[path.len] = '\0';
 
-    bool succeeded = !unlink(filename);
+    rwljFile_Error err = 0;
+    i32 res = unlink(filename);
+    if (res == -1) {
+        err = errno;
+    }
     free(filename);
 
-    return succeeded;
+    return err;
 }
 #else // RWLJ_OS_WINDOWS
 rwljFile *
 rwlj_get_file_standard(rwljFile_Standard std)
 {
     if (!__rwlj_file_standard_is_set) {
-        __rwlj_file_standard[RWLJ_STDIN].handle.p =
-            GetStdHandle(STD_INPUT_HANDLE);
-        __rwlj_file_standard[RWLJ_STDOUT].handle.p =
+        __rwlj_file_standard[RWLJ_STDIN].fd.p = GetStdHandle(STD_INPUT_HANDLE);
+        __rwlj_file_standard[RWLJ_STDOUT].fd.p =
             GetStdHandle(STD_OUTPUT_HANDLE);
-        __rwlj_file_standard[RWLJ_STDERR].handle.p =
-            GetStdHandle(STD_ERROR_HANDLE);
+        __rwlj_file_standard[RWLJ_STDERR].fd.p = GetStdHandle(STD_ERROR_HANDLE);
     }
 
     return &__rwlj_file_standard[std];
 }
 
 rwljFile
-rwlj_file_open(rwljString path, rwljFile_Flags flags)
+rwlj_file_open(rwljString path, rwljFile_Flags flags, rwljFile_Error *error)
 {
-    rwljFile file = { { .i = -1 } };
+    rwljFile_Error = 0;
+    rwljFile file = rwlj_file_invalid();
 
     if (path.data == NULL || path.len == 0) {
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
         return file;
     }
 
@@ -2439,32 +2929,43 @@ rwlj_file_open(rwljString path, rwljFile_Flags flags)
             NULL
         );
         if (handle != INVALID_HANDLE_VALUE) {
-            file.handle.p = handle;
+            file.fd.p = handle;
+        } else {
+            err = GetLastError();
         }
     }
     if (filepath != NULL) {
         free(filepath);
     }
 
+    if (error != NULL) {
+        *error = err;
+    }
+
     return file;
 }
 
 isize
-rwlj_file_write(rwljFile file, rwljSlice_U8 slice)
+rwlj_file_write(rwljFile file, rwljSlice_U8 slice, rwljFile_Error *error)
 {
     if (slice.data == NULL || slice.len < 0) {
-        return -1;
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
+        return 0;
     }
 
+    rwljFile_Error err = 0;
     DWORD bytes_written = 0;
     if (!WriteFile(
-            file.handle.p,
-            slice.data,
-            cast(DWORD) slice.len,
-            &bytes_written,
-            NULL
+            file.fd.p, slice.data, cast(DWORD) slice.len, &bytes_written, NULL
         )) {
-        return -1;
+        err = GetLastError();
+    }
+
+    if (error != NULL) {
+        *error = err;
     }
 
     return bytes_written;
@@ -2474,51 +2975,1043 @@ isize
 rwlj_file_read(rwljFile file, rwljSlice_U8 slice)
 {
     if (slice.data == NULL || slice.len < 0) {
-        return -1;
+        if (error != NULL) {
+            *error = RWLJ_FILE_ERROR_BAD_ADDRESS;
+        }
+
+        return 0;
     }
 
+    rwljFile_Error err = 0;
     DWORD bytes_read = 0;
     if (!ReadFile(
-            file.handle.p, slice.data, cast(DWORD) slice.len, &bytes_read, NULL
+            rwlj_file_to_fd(file),
+            slice.data,
+            cast(DWORD) slice.len,
+            &bytes_read,
+            NULL
         )) {
-        return -1;
+        err = GetLastError();
+    }
+
+    if (error != NULL) {
+        *error = err;
     }
 
     return bytes_read;
 }
 
-void
+rwljFile_Error
 rwlj_file_close(rwljFile file)
 {
-    CloseHandle(file.handle.p);
+    rwljFile_Error err = 0;
+    if (!CloseHandle(rwlj_file_to_fd(file))) {
+        err = GetLastError();
+    }
+
+    return err;
 }
 
-bool
+rwljFile_Error
 rwlj_file_delete(rwljString path)
 {
+    rwljFile_Error err = 0;
     i32 len =
         MultiByteToWideChar(CP_UTF8, 0, path.data, cast(i32) path.len, NULL, 0);
     WCHAR *filepath = NULL;
-    bool succeeded = false;
     if (len > 0) {
         filepath = malloc(cast(usize) len + 1);
         MultiByteToWideChar(
             CP_UTF8, 0, path.data, cast(i32) path.len, filepath, len + 1
         );
         filepath[len] = '\0';
-        succeeded = DeleteFileW(filepath);
+
+        if (!DeleteFileW(filepath)) {
+            err = GetLastError();
+        }
     }
     if (filepath != NULL) {
         free(filepath);
     }
 
-    return succeeded;
+    return err;
 }
 #endif
 
 /*
- *  Strings
+ *  Sockets
  */
+
+// TODO: Propagate socket inheritability to connection sockets (is this a good
+// idea?)
+
+rwljSocket_Endpoint_Error
+__rwlj_socket_extract_address(rwljString s, rwljSocket_Endpoint *address)
+{
+    switch (cast(enum rwljSocket_Family) address->kind) {
+    case RWLJ_SOCKET_FAMILY_IPV4: {
+        isize start = 0;
+        isize port_start = rwlj_string_index_reverse(s, STRING(":"));
+        if (port_start != -1) {
+            s = rwlj_string(&s, 0, port_start);
+        }
+
+        isize parts_num = 4;
+        for (isize i = 0; i < parts_num; i += 1) {
+            isize end =
+                rwlj_string_index(rwlj_string(&s, start, s.len), STRING("."));
+
+            if (end == -1) {
+                // Last part that doesn't end with a '.' separator
+                end = s.len - start;
+            }
+
+            rwljString part = rwlj_string(&s, start, start + end);
+            if (part.len > 3) {
+                return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+            }
+
+            bool ok = false;
+            u64 x = rwlj_conv_u64_from_string(part, 'u', &ok);
+            if (x > RWLJ_U8_MAX || !ok) {
+                return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+            }
+            address->IPV4.u8[i] = cast(u8) x;
+            start += end + 1;
+        }
+
+        break;
+    }
+    case RWLJ_SOCKET_FAMILY_IPV6: {
+        rwljString backing_parts[9] = { 0 };
+        rwljArray_String parts_arr = { 0 };
+        rwlj_array_init_fixed(&parts_arr, backing_parts);
+
+        // Unspecified address
+        if (rwlj_string_are_equal(s, STRING("::"))) {
+            address->IPV6.u64[0] = 0;
+            address->IPV6.u64[1] = 0;
+
+            break;
+        }
+
+        // Skip address disambiguator
+        if (s.data[0] == '[') {
+            isize port_start = rwlj_string_index_reverse(s, STRING("]"));
+            s = rwlj_string(&s, 1, port_start);
+        }
+
+        // Split address
+        isize start = 0;
+        bool has_finished = false;
+        while (!has_finished) {
+            isize end =
+                rwlj_string_index(rwlj_string(&s, start, s.len), STRING(":"));
+            // Last part that doesn't end with a ':' separator
+            if (end == -1) {
+                has_finished = true;
+                end = s.len - start;
+            }
+
+            rwljString part = rwlj_string(&s, start, start + end);
+            if (part.len > 4 || !rwlj_array_append(&parts_arr, part)) {
+                return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+            }
+
+            start += end + 1;
+        }
+
+        // Skip parts zero compressed at boundaries
+        rwljSlice_String parts = rwlj_slice(&parts_arr, 0, parts_arr.len);
+        if (parts.len < 3) {
+            return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+        }
+        if (rwlj_string_is_empty(&parts.data[0]) &&
+            rwlj_string_is_empty(&parts.data[1])) {
+            parts = cast(rwljSlice_String) rwlj_slice(&parts, 1, parts.len);
+        }
+        if (rwlj_string_is_empty(&parts.data[parts.len - 2]) &&
+            rwlj_string_is_empty(&parts.data[parts.len - 1])) {
+            parts = cast(rwljSlice_String) rwlj_slice(&parts, 0, parts.len - 1);
+        }
+        if (parts.len > 8) {
+            return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+        }
+
+        // Sum parts
+        isize zero_compressed = 0;
+        for (isize i = 0, j = 0; i < parts.len && j < 8;) {
+            // Zero compression (i.e. xx::xx...)
+            //                          ^
+            if (rwlj_string_is_empty(&parts.data[i])) {
+                zero_compressed += 1;
+
+                // Double zero compression, invalid address
+                if (zero_compressed >= 2) {
+                    return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+                }
+
+                isize parts_non_zeroed = parts.len - 1;
+                isize parts_zeroed = 8 - parts_non_zeroed;
+                j += parts_zeroed;
+                i += 1;
+
+                continue;
+            }
+
+            bool ok = false;
+            u64 doublet = rwlj_conv_u64_from_string(parts.data[i], 'x', &ok);
+            // Is this even possible?
+            if (doublet > RWLJ_U16_MAX || !ok) {
+                return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+            }
+
+            // Network byte order
+            u16 x = cast(u16)(doublet >> 8 | doublet << 8);
+            address->IPV6.u16[j] = x;
+            i += 1;
+            j += 1;
+        }
+
+        break;
+    }
+    case RWLJ_SOCKET_FAMILY_UNIX:
+        rwlj_not_implemented();
+    }
+
+    return RWLJ_SOCKET_ENDPOINT_ERROR_NONE;
+}
+
+rwljSocket_Endpoint_Error
+rwlj_socket_endpoint_from_string(rwljString s, rwljSocket_Endpoint *endpoint)
+{
+    if (s.len <= 0 || s.len > RWLJ_IPV6_MAX_ADDRESS_PORT_LEN) {
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+    }
+
+    if (rwlj_string_count(s, STRING(":")) >= 2) {
+        endpoint->kind = RWLJ_SOCKET_FAMILY_IPV6;
+    } else {
+        endpoint->kind = RWLJ_SOCKET_FAMILY_IPV4;
+        if (s.len > RWLJ_IPV4_MAX_ADDRESS_PORT_LEN) {
+            return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+        }
+    }
+
+    isize port_start = rwlj_string_index_reverse(s, STRING(":"));
+    bool ok = false;
+    usize port = rwlj_conv_u64_from_string(
+        rwlj_string(&s, port_start + 1, s.len), 'u', &ok
+    );
+    if (port > RWLJ_U16_MAX || port == 0 || !ok) {
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_PORT;
+    }
+    endpoint->port = rwlj_socket_network_byte_order_u16(cast(u16) port);
+
+    return __rwlj_socket_extract_address(
+        rwlj_string(&s, 0, port_start), endpoint
+    );
+}
+
+rwljSocket_Endpoint_Error
+rwlj_socket_endpoint_from_string_port(
+    rwljString s,
+    u16 port,
+    rwljSocket_Endpoint *endpoint
+)
+{
+    if (s.len <= 0 || s.len > RWLJ_IPV6_MAX_ADDRESS_LEN) {
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+    }
+
+    if (rwlj_string_count(s, STRING(":")) >= 2) {
+        endpoint->kind = RWLJ_SOCKET_FAMILY_IPV6;
+    } else {
+        endpoint->kind = RWLJ_SOCKET_FAMILY_IPV4;
+        if (s.len > RWLJ_IPV4_MAX_ADDRESS_LEN) {
+            return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_ADDRESS;
+        }
+    }
+
+    if (port == 0) {
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_PORT;
+    }
+    endpoint->port = rwlj_socket_network_byte_order_u16(port);
+
+    return __rwlj_socket_extract_address(s, endpoint);
+}
+
+rwljSocket_Endpoint_Error
+rwlj_socket_endpoint_loopback(
+    rwljSocket_Family family,
+    u16 port,
+    rwljSocket_Endpoint *endpoint
+)
+{
+    switch (family) {
+    case RWLJ_SOCKET_FAMILY_IPV4: {
+        u8 loopback[] = RWLJ_SOCKET_IPV4_LOOPBACK;
+        for (isize i = 0, n = rwlj_count_of(loopback); i < n; i += 1) {
+            endpoint->IPV4.u8[i] = loopback[i];
+        }
+
+        break;
+    }
+    case RWLJ_SOCKET_FAMILY_IPV6: {
+        u16 loopback[8] = RWLJ_SOCKET_IPV6_LOOPBACK;
+        for (isize i = 0, n = rwlj_count_of(loopback); i < n; i += 1) {
+            endpoint->IPV4.u16[i] = loopback[i];
+        }
+
+        break;
+    }
+    default:
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_FAMILY;
+    }
+
+    endpoint->port = rwlj_socket_network_byte_order_u16(port);
+    endpoint->kind = family;
+
+    return RWLJ_SOCKET_ENDPOINT_ERROR_NONE;
+}
+
+rwljSocket_Endpoint_Error
+__rwlj_fill_sockaddr(
+    struct sockaddr_storage *addr,
+    rwljSocket_Endpoint const *endpoint
+)
+{
+    switch (cast(enum rwljSocket_Family) endpoint->kind) {
+    case RWLJ_SOCKET_FAMILY_IPV4: {
+        struct sockaddr_in *addr_in = cast(struct sockaddr_in *) addr;
+        addr_in->sin_family = AF_INET;
+        addr_in->sin_port = endpoint->port;
+        addr_in->sin_addr = (struct in_addr){ .s_addr = endpoint->IPV4.u32 };
+
+        break;
+    }
+    case RWLJ_SOCKET_FAMILY_IPV6: {
+        struct sockaddr_in6 *addr_in = cast(struct sockaddr_in6 *) addr;
+        addr_in->sin6_family = AF_INET6;
+        addr_in->sin6_port = endpoint->port;
+        rwlj_memory_copy(addr_in->sin6_addr.s6_addr, endpoint->IPV6.u8, 16);
+
+        break;
+    }
+    default: {
+        return RWLJ_SOCKET_ENDPOINT_ERROR_INVALID_FAMILY;
+    }
+    }
+
+    return RWLJ_SOCKET_ENDPOINT_ERROR_NONE;
+}
+
+rwljSocket_Error
+__rwlj_socket_connect(rwljFile_Descriptor socket, rwljSocket_Endpoint const *to)
+{
+    if (to == NULL) {
+        return RWLJ_SOCKET_ERROR_BAD_ADDRESS;
+    }
+
+    // I wish I had good unions in this language
+    struct sockaddr_storage addr = { 0 };
+    if (__rwlj_fill_sockaddr(&addr, to) != RWLJ_SOCKET_ENDPOINT_ERROR_NONE) {
+        return RWLJ_SOCKET_ERROR_BAD_ADDRESS;
+    }
+
+    rwljSocket_Error err = 0;
+    i32 res = connect(
+        rwlj_fd_get(socket),
+        cast(struct sockaddr *) & addr,
+        cast(socklen_t) rwlj_size_of(addr)
+    );
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+rwljSocket_Error
+rwlj_socket_tcp_connect(rwljSocket_TCP socket, rwljSocket_Endpoint const *to)
+{
+    return __rwlj_socket_connect(socket.fd, to);
+}
+
+rwljSocket_Error
+rwlj_socket_udp_connect(rwljSocket_UDP socket, rwljSocket_Endpoint const *to)
+{
+    return __rwlj_socket_connect(socket.fd, to);
+}
+
+rwljSocket_Error
+__rwlj_socket_bind(rwljFile_Descriptor socket, rwljSocket_Endpoint const *to)
+{
+    if (to == NULL) {
+        return RWLJ_SOCKET_ERROR_BAD_ADDRESS;
+    }
+
+    struct sockaddr_storage addr = { 0 };
+    if (__rwlj_fill_sockaddr(&addr, to) != RWLJ_SOCKET_ENDPOINT_ERROR_NONE) {
+        return RWLJ_SOCKET_ERROR_BAD_ADDRESS;
+    }
+
+    rwljSocket_Error err = 0;
+    i32 res = bind(
+        rwlj_fd_get(socket),
+        cast(struct sockaddr *) & addr,
+        cast(socklen_t) rwlj_size_of(addr)
+    );
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+rwljSocket_Error
+rwlj_socket_tcp_bind(rwljSocket_TCP socket, rwljSocket_Endpoint const *to)
+{
+    return __rwlj_socket_bind(socket.fd, to);
+}
+rwljSocket_Error
+rwlj_socket_udp_bind(rwljSocket_UDP socket, rwljSocket_Endpoint const *to)
+{
+    return __rwlj_socket_bind(socket.fd, to);
+}
+
+rwljSocket_Error
+rwlj_socket_tcp_listen(rwljSocket_TCP socket, isize connections)
+{
+    i32 _connections = cast(i32) connections;
+    if (connections < 0) {
+        _connections = RWLJ_I32_MAX;
+    }
+
+    rwljSocket_Error err = 0;
+    i32 res = listen(rwlj_socket_to_fd(socket), _connections);
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+rwljSocket_TCP
+rwlj_socket_tcp_accept_peer(
+    rwljSocket_TCP socket,
+    rwljSocket_Endpoint *peer,
+    rwljSocket_Error *error
+)
+{
+    rwljSocket_Error err = 0;
+    rwljSocket_TCP connection_socket = { 0 };
+    if (peer == NULL) {
+        rwlj_socket_assign_fd(
+            connection_socket, accept(rwlj_socket_to_fd(socket), NULL, NULL)
+        );
+    } else {
+        struct sockaddr_in addr = { 0 };
+        socklen_t addrlen = cast(socklen_t) rwlj_size_of(addr);
+        rwlj_socket_assign_fd(
+            connection_socket,
+            accept(
+                rwlj_socket_to_fd(socket),
+                cast(struct sockaddr *) & addr,
+                &addrlen
+            )
+        );
+
+        peer->kind = RWLJ_SOCKET_FAMILY_IPV4;
+        peer->port = addr.sin_port;
+        peer->IPV4.u32 = addr.sin_addr.s_addr;
+    }
+
+    if (!rwlj_socket_is_valid(connection_socket)) {
+        err = errno;
+    }
+
+    if (error != NULL) {
+        *error = err;
+    }
+
+    return connection_socket;
+}
+
+rwljSocket_TCP
+rwlj_socket_tcp_accept(rwljSocket_TCP socket, rwljSocket_Error *error)
+{
+    return rwlj_socket_tcp_accept_peer(socket, NULL, error);
+}
+
+isize
+rwlj_socket_tcp_recv(
+    rwljSocket_TCP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Error *error
+)
+{
+#ifdef RWLJ_OS_LINUX
+    u8 *data = buf.data;
+    usize len = cast(usize) buf.len;
+#else // RWLJ_OS_WINDOWS
+    char *data = cast(char *) buf.data;
+    i32 len = cast(i32) buf.len;
+#endif
+
+    isize res = recv(rwlj_socket_to_fd(socket), data, len, 0);
+    if (res == -1 && error != NULL) {
+        *error = errno;
+    }
+
+    return res;
+}
+
+isize
+rwlj_socket_tcp_send(
+    rwljSocket_TCP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Error *error
+)
+{
+#ifdef RWLJ_OS_LINUX
+    u8 *data = buf.data;
+    usize len = cast(usize) buf.len;
+#else // RWLJ_OS_WINDOWS
+    char *data = cast(char *) buf.data;
+    i32 len = cast(i32) buf.len;
+#endif
+
+    isize res = send(rwlj_socket_to_fd(socket), data, len, 0);
+    if (res == -1 && error != NULL) {
+        *error = errno;
+    }
+
+    return res;
+}
+
+isize
+rwlj_socket_udp_recv(
+    rwljSocket_UDP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Endpoint *from,
+    rwljSocket_Error *error
+)
+{
+#ifdef RWLJ_OS_LINUX
+    u8 *data = buf.data;
+    usize len = cast(usize) buf.len;
+#else // RWLJ_OS_WINDOWS
+    char *data = cast(char *) buf.data;
+    i32 len = cast(i32) buf.len;
+#endif
+
+    isize res = 0;
+    if (from == NULL) {
+        res = recvfrom(rwlj_socket_to_fd(socket), data, len, 0, NULL, NULL);
+    } else {
+        struct sockaddr_storage addr = { 0 };
+        socklen_t addrlen = cast(socklen_t) rwlj_size_of(addr);
+        res = recvfrom(
+            rwlj_socket_to_fd(socket),
+            data,
+            len,
+            0,
+            cast(struct sockaddr *) & addr,
+            &addrlen
+        );
+
+        if (addrlen == cast(socklen_t) rwlj_size_of(struct sockaddr_in)) {
+            struct sockaddr_in *addr_in = cast(struct sockaddr_in *) & addr;
+            from->kind = RWLJ_SOCKET_FAMILY_IPV4;
+            from->port = addr_in->sin_port;
+            from->IPV4.u32 = addr_in->sin_addr.s_addr;
+        } else if (
+            addrlen == cast(socklen_t) rwlj_size_of(struct sockaddr_in6)
+        ) {
+            struct sockaddr_in6 *addr_in6 = cast(struct sockaddr_in6 *) & addr;
+            from->kind = RWLJ_SOCKET_FAMILY_IPV6;
+            from->port = addr_in6->sin6_port;
+            rwlj_memory_copy(from->IPV6.u8, addr_in6->sin6_addr.s6_addr, 16);
+        }
+    }
+
+    if (res == -1 && error != NULL) {
+        *error = errno;
+    }
+
+    return res;
+}
+
+isize
+rwlj_socket_udp_send(
+    rwljSocket_UDP socket,
+    rwljSlice_U8 buf,
+    rwljSocket_Endpoint const *to,
+    rwljSocket_Error *error
+)
+{
+#ifdef RWLJ_OS_LINUX
+    u8 *data = buf.data;
+    usize len = cast(usize) buf.len;
+#else // RWLJ_OS_WINDOWS
+    char *data = cast(char *) buf.data;
+    i32 len = cast(i32) buf.len;
+#endif
+
+    isize res = 0;
+    if (to == NULL) {
+        res = sendto(rwlj_socket_to_fd(socket), data, len, 0, NULL, 0);
+    } else {
+        struct sockaddr_storage addr = { 0 };
+        socklen_t addrlen = cast(socklen_t) rwlj_size_of(struct sockaddr_in);
+        __rwlj_fill_sockaddr(&addr, to);
+        res = sendto(
+            rwlj_socket_to_fd(socket),
+            data,
+            len,
+            0,
+            cast(struct sockaddr *) & addr,
+            addrlen
+        );
+    }
+
+    if (res == -1 && error != NULL) {
+        *error = errno;
+    }
+
+    return res;
+}
+
+#ifdef RWLJ_OS_LINUX
+
+void
+rwlj_socket_begin(void)
+{
+    rwlj_no_op();
+}
+
+void
+rwlj_socket_end(void)
+{
+    rwlj_no_op();
+}
+
+rwljFile_Descriptor
+__rwlj_socket_create(
+    rwljSocket_Family family,
+    rwljSocket_Type type,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+)
+{
+    i32 _family = 0;
+    i32 _type = 0;
+    rwljSocket_Error err = 0;
+
+    switch (family) {
+    case RWLJ_SOCKET_FAMILY_IPV4:
+        _family = AF_INET;
+        break;
+    case RWLJ_SOCKET_FAMILY_IPV6:
+        _family = AF_INET6;
+        break;
+    case RWLJ_SOCKET_FAMILY_UNIX:
+        _family = AF_UNIX;
+        break;
+    default:
+        rwlj_not_implemented();
+    }
+
+    switch (type) {
+    case RWLJ_SOCKET_TYPE_STREAM:
+        _type = SOCK_STREAM;
+        break;
+    case RWLJ_SOCKET_TYPE_DATAGRAM:
+        _type = SOCK_DGRAM;
+        break;
+    default:
+        rwlj_not_implemented();
+    }
+
+    if (args.options & RWLJ_SOCKET_OPTION_NON_BLOCKING) {
+        _type |= SOCK_NONBLOCK;
+    }
+    if (args.options & RWLJ_SOCKET_OPTION_CLOSE_ON_EXEC) {
+        _type |= SOCK_CLOEXEC;
+    }
+
+    i32 fd = socket(_family, _type, 0);
+    rwljFile_Descriptor socket_fd = { .i = fd };
+    if (!rwlj_fd_is_valid(socket_fd)) {
+        err = errno;
+    }
+
+    if (err == RWLJ_SOCKET_ERROR_NONE &&
+        __rwlj_socket_set_option(socket_fd, args) == -1) {
+        err = errno;
+    }
+
+    if (error != NULL) {
+        *error = err;
+    }
+
+    return socket_fd;
+}
+
+rwljSocket_Error
+__rwlj_socket_set_option(
+    rwljFile_Descriptor socket_fd,
+    struct rwljSocket_Option_Args args
+)
+{
+    rwljSocket_Error err = 0;
+
+    // Options that share the same optval
+    struct __rwljOption_Map {
+        rwljSocket_Option option;
+        i32 define_value;
+    };
+    struct __rwljOption_Map mappings[] = {
+        { RWLJ_SOCKET_OPTION_BROADCAST, SO_BROADCAST },
+        { RWLJ_SOCKET_OPTION_KEEP_ALIVE, SO_KEEPALIVE },
+        { RWLJ_SOCKET_OPTION_REUSE_ADDRESS, SO_REUSEADDR },
+    };
+    for (isize i = 0, n = rwlj_count_of(mappings); i < n; i += 1) {
+        struct __rwljOption_Map map = mappings[i];
+        if (err == RWLJ_SOCKET_ERROR_NONE && args.options & map.option) {
+            i32 optval = 1;
+            i32 res = setsockopt(
+                rwlj_fd_get(socket_fd),
+                SOL_SOCKET,
+                map.define_value,
+                &optval,
+                cast(socklen_t) rwlj_size_of(optval)
+            );
+            if (res == -1) {
+                err = errno;
+                break;
+            }
+        }
+    }
+
+    if (err == RWLJ_SOCKET_ERROR_NONE &&
+        args.options & RWLJ_SOCKET_OPTION_LINGER) {
+        struct linger optval = { 1, args.linger_seconds };
+        i32 res = setsockopt(
+            rwlj_fd_get(socket_fd),
+            SOL_SOCKET,
+            SO_LINGER,
+            &optval,
+            cast(socklen_t) rwlj_size_of(optval)
+        );
+        if (res == -1) {
+            err = errno;
+        }
+    }
+
+    return err;
+}
+
+isize
+rwlj_socket_transmit(rwljFile_Descriptor dst, rwljFile src)
+{
+    rwlj_unused(dst);
+    rwlj_unused(src);
+    rwlj_not_implemented();
+
+    return 0;
+}
+
+rwljSocket_Error
+__rwlj_socket_shutdown(rwljFile_Descriptor socket, rwljSocket_Shutdown manner)
+{
+    i32 how = 0;
+
+    switch (cast(enum rwljSocket_Shutdown) manner) {
+    case RWLJ_SOCKET_SHUTDOWN_RECV:
+        how = SHUT_RD;
+        break;
+    case RWLJ_SOCKET_SHUTDOWN_SEND:
+        how = SHUT_WR;
+        break;
+    case RWLJ_SOCKET_SHUTDOWN_BOTH:
+        how = SHUT_RDWR;
+        break;
+    }
+
+    rwljSocket_Error err = 0;
+    i32 res = shutdown(rwlj_fd_get(socket), how);
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+rwljSocket_Error
+__rwlj_socket_close(rwljFile_Descriptor socket)
+{
+    rwljSocket_Error err = 0;
+    i32 res = close(rwlj_fd_get(socket));
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+#else // RWLJ_OS_WINDOWS
+
+void
+rwlj_socket_begin(void)
+{
+    WSADATA wsaData = { 0 };
+    WSAStartup(MAKEWORD(2, 2), &wsaData);
+}
+
+void
+rwlj_socket_end(void)
+{
+    WSACleanup();
+}
+
+rwljFile_Descriptor
+__rwlj_socket_create(
+    rwljSocket_Family family,
+    rwljSocket_Type type,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+)
+{
+    i32 _family = 0;
+    i32 _type = 0;
+    DWORD flags = 0;
+    rwljSocket_Error err = 0;
+
+    switch (family) {
+    case RWLJ_SOCKET_FAMILY_IPV4:
+        _family = AF_INET;
+        break;
+    case RWLJ_SOCKET_FAMILY_IPV6:
+        _family = AF_INET6;
+        break;
+    case RWLJ_SOCKET_FAMILY_UNIX:
+        _family = AF_UNIX;
+    default:
+        rwlj_not_implemented();
+    }
+
+    switch (type) {
+    case RWLJ_SOCKET_TYPE_STREAM:
+        _type = SOCK_STREAM;
+        break;
+    case RWLJ_SOCKET_TYPE_DATAGRAM:
+        _type = SOCK_DGRAM;
+        break;
+    default:
+        rwlj_not_implemented();
+    }
+
+    if (args.options & RWLJ_SOCKET_OPTION_CLOSE_ON_EXEC) {
+        flags = WSA_FLAG_NO_HANDLE_INHERIT;
+    }
+
+    SOCKET fd = WSASocketW(_family, _type, 0, NULL, 0, flags);
+    rwljFile_Descriptor socket_fd = { .u = fd };
+    if (socket_fd.u == INVALID_SOCKET) {
+        err = errno;
+    }
+
+    if (err == RWLJ_SOCKET_ERROR_NONE &&
+        args.options & RWLJ_SOCKET_OPTION_NON_BLOCKING) {
+        u_long arg = 1;
+        bool ok = !ioctlsocket(socket_fd.u, FIONBIO, &arg);
+        if (!ok) {
+            err = WSAGetLastError();
+        }
+    }
+
+    if (err == RWLJ_SOCKET_ERROR_NONE &&
+        __rwlj_socket_set_option(socket_fd, args) == -1) {
+        err = errno;
+    }
+
+    if (error != NULL) {
+        *error = err;
+    }
+
+    return socket_fd;
+}
+
+rwljSocket_Error
+__rwlj_socket_set_option(
+    rwljFile_Descriptor socket_fd,
+    struct rwljSocket_Option_Args args
+)
+{
+    rwljSocket_Error err = 0;
+
+    // Options that share the same optval
+    struct __rwljOption_Map {
+        rwljSocket_Option option;
+        i32 define_value;
+    };
+    struct __rwljOption_Map mappings[] = {
+        { RWLJ_SOCKET_OPTION_BROADCAST, SO_BROADCAST },
+        { RWLJ_SOCKET_OPTION_KEEP_ALIVE, SO_KEEPALIVE },
+        { RWLJ_SOCKET_OPTION_REUSE_ADDRESS, SO_REUSEADDR },
+    };
+    for (isize i = 0, n = rwlj_count_of(mappings); i < n; i += 1) {
+        struct __rwljOption_Map map = mappings[i];
+        if (err == RWLJ_SOCKET_ERROR_NONE && args.options & map.option) {
+            i32 optval = 1;
+            i32 res = setsockopt(
+                rwlj_fd_get(socket_fd),
+                SOL_SOCKET,
+                map.define_value,
+                cast(char *) & optval,
+                cast(socklen_t) rwlj_size_of(optval)
+            );
+            if (res == -1) {
+                err = errno;
+                break;
+            }
+        }
+    }
+
+    if (err == RWLJ_SOCKET_ERROR_NONE &&
+        args.options & RWLJ_SOCKET_OPTION_LINGER) {
+        struct linger optval = { cast(u_short) 1,
+                                 cast(u_short) args.linger_seconds };
+        i32 res = setsockopt(
+            rwlj_fd_get(socket_fd),
+            SOL_SOCKET,
+            SO_LINGER,
+            cast(char *) & optval,
+            cast(socklen_t) rwlj_size_of(optval)
+        );
+        if (res == -1) {
+            err = errno;
+        }
+    }
+
+    return err;
+}
+
+isize
+rwlj_socket_transmit(rwljFile_Descriptor dst, rwljFile src)
+{
+    rwlj_unused(dst);
+    rwlj_unused(src);
+    rwlj_not_implemented();
+
+    return 0;
+}
+
+rwljSocket_Error
+__rwlj_socket_shutdown(rwljFile_Descriptor socket, rwljSocket_Shutdown manner)
+{
+    i32 how = 0;
+    switch (cast(enum rwljSocket_Shutdown) manner) {
+    case RWLJ_SOCKET_SHUTDOWN_RECV:
+        how = SD_RECEIVE;
+        break;
+    case RWLJ_SOCKET_SHUTDOWN_SEND:
+        how = SD_SEND;
+        break;
+    case RWLJ_SOCKET_SHUTDOWN_BOTH:
+        how = SD_BOTH;
+        break;
+    }
+
+    rwljSocket_Error err = 0;
+    i32 res = shutdown(rwlj_fd_get(socket), how);
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+rwljSocket_Error
+__rwlj_socket_close(rwljFile_Descriptor socket)
+{
+    rwljSocket_Error err = 0;
+    i32 res = closesocket(rwlj_fd_get(socket));
+    if (res == -1) {
+        err = errno;
+    }
+
+    return err;
+}
+
+#endif
+
+rwljSocket_TCP
+__rwlj_socket_tcp_create(
+    rwljSocket_Family family,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+)
+{
+    return cast(rwljSocket_TCP){
+        .fd = __rwlj_socket_create(family, RWLJ_SOCKET_TYPE_STREAM, error, args)
+    };
+}
+
+rwljSocket_UDP
+__rwlj_socket_udp_create(
+    rwljSocket_Family family,
+    rwljSocket_Error *error,
+    struct rwljSocket_Option_Args args
+)
+{
+    return cast(rwljSocket_UDP){
+        .fd =
+            __rwlj_socket_create(family, RWLJ_SOCKET_TYPE_DATAGRAM, error, args)
+    };
+}
+
+rwljSocket_Error
+rwlj_socket_tcp_shutdown(rwljSocket_TCP socket, rwljSocket_Shutdown end)
+{
+    return __rwlj_socket_shutdown(socket.fd, end);
+}
+
+rwljSocket_Error
+rwlj_socket_udp_shutdown(rwljSocket_UDP socket, rwljSocket_Shutdown end)
+{
+    return __rwlj_socket_shutdown(socket.fd, end);
+}
+
+rwljSocket_Error
+rwlj_socket_tcp_close(rwljSocket_TCP socket)
+{
+    return __rwlj_socket_close(socket.fd);
+}
+
+rwljSocket_Error
+rwlj_socket_udp_close(rwljSocket_UDP socket)
+{
+    return __rwlj_socket_close(socket.fd);
+}
+
+/*
+ *  rwljString procedures
+ */
+
+isize
+rwlj_string_write(rwljSlice_U8 buf, rwljString str)
+{
+    isize len = rwlj_min(buf.len, str.len);
+    if (len == 0 || buf.data == NULL || str.data == NULL) {
+        return 0;
+    }
+    rwlj_memory_copy(buf.data, str.data, cast(usize) len);
+
+    return len;
+}
 
 #define RWLJ_STRING_COMPARE_SENTINEL cast(isize) rwlj_bit(8)
 bsize
@@ -2535,17 +4028,14 @@ __rwlj_string_compare(rwljString a, rwljString b, bool sensitive)
         return ret;
     }
 
-    if (sensitive) {
-        for (isize i = 0; i < a.len && i < b.len; i += 1) {
-            char x = a.data[i];
-            char y = b.data[i];
-            if (x != y) {
-                return x - y;
-            }
+    for (isize i = 0; i < a.len && i < b.len && sensitive; i += 1) {
+        char x = a.data[i];
+        char y = b.data[i];
+        if (x != y) {
+            return x - y;
         }
     }
-
-    for (isize i = 0; i < a.len && i < b.len; i += 1) {
+    for (isize i = 0; i < a.len && i < b.len && !sensitive; i += 1) {
         char x = rwlj_to_lower(a.data[i]);
         char y = rwlj_to_lower(b.data[i]);
         if (x != y) {
@@ -2573,13 +4063,14 @@ __rwlj_string_contains(rwljString s, rwljString substr, bool sensitive)
         return true;
     }
 
-    for (isize i = 0; i < s.len; i += 1) {
+    for (isize i = 0, n = s.len - substr.len; i <= n; i += 1) {
         if (!__rwlj_string_compare(
-                rwlj_string(s, i, s.len), substr, sensitive
+                rwlj_string(&s, i, s.len), substr, sensitive
             )) {
             return true;
         }
     }
+
     return false;
 }
 
@@ -2590,13 +4081,32 @@ __rwlj_string_index(rwljString s, rwljString substr, bool sensitive)
         return 0;
     }
 
-    for (isize i = 0; i < s.len; i += 1) {
+    for (isize i = 0, n = s.len - substr.len; i <= n; i += 1) {
         if (!__rwlj_string_compare(
-                rwlj_string(s, i, s.len), substr, sensitive
+                rwlj_string(&s, i, s.len), substr, sensitive
             )) {
             return i;
         }
     }
+
+    return -1;
+}
+
+isize
+__rwlj_string_index_reverse(rwljString s, rwljString substr, bool sensitive)
+{
+    if (substr.len == 0) {
+        return 0;
+    }
+
+    for (isize i = s.len - substr.len; i >= 0; i -= 1) {
+        if (!__rwlj_string_compare(
+                rwlj_string(&s, i, s.len), substr, sensitive
+            )) {
+            return i;
+        }
+    }
+
     return -1;
 }
 
@@ -2608,9 +4118,9 @@ __rwlj_string_count(rwljString s, rwljString substr, bool sensitive)
     }
 
     isize count = 0;
-    for (isize i = 0; i < s.len; i += 1) {
+    for (isize i = 0, n = s.len - substr.len; i <= n; i += 1) {
         if (!__rwlj_string_compare(
-                rwlj_string(s, i, s.len), substr, sensitive
+                rwlj_string(&s, i, s.len), substr, sensitive
             )) {
             count += 1;
             i += (substr.len - 1);
@@ -2637,13 +4147,17 @@ __rwlj_string_split(
     if (separator.len == 0 && separator.data[0] == '\0') {
         rwlj_array_init_dynamic_reserve(&parts, s.len, arena);
         for (isize i = 0; i < s.len; i += 1) {
-            rwlj_array_append(&parts, rwlj_string(s, i, i + 1));
+            rwlj_array_append(&parts, rwlj_string(&s, i, i + 1));
         }
 
         return (rwljSlice_String){ parts.data, parts.len };
     }
 
     isize n = __rwlj_string_count(s, separator, sensitive) + 1;
+    if (n <= 0) {
+        return (rwljSlice_String){ 0 };
+    }
+
     rwlj_array_init_dynamic_reserve(&parts, n, arena);
     if (n == 1) {
         rwlj_array_append(&parts, s);
@@ -2654,10 +4168,10 @@ __rwlj_string_split(
     isize start = 0;
     for (isize i = 0; i < n; i += 1) {
         isize res = __rwlj_string_index(
-            rwlj_string(s, index, s.len), separator, sensitive
+            rwlj_string(&s, index, s.len), separator, sensitive
         );
         index = res == -1 ? s.len : index + res;
-        rwljString part = rwlj_string(s, start, index);
+        rwljString part = rwlj_string(&s, start, index);
         rwlj_array_append(&parts, part);
         start = index = rwlj_min(index + separator.len, s.len);
     }
@@ -2668,8 +4182,7 @@ __rwlj_string_split(
 rwljString
 rwlj_string_clone(rwljString s, rwljArena *arena)
 {
-    rwljString cloned = { 0 };
-    cloned.data = rwlj_arena_alloc(arena, cast(usize) s.len);
+    rwljString cloned = rwlj_arena_alloc_slice(arena, s.len);
     if (cloned.data == NULL || s.data == NULL) {
         return cloned;
     }
@@ -2682,21 +4195,20 @@ rwlj_string_clone(rwljString s, rwljArena *arena)
 rwljString
 rwlj_string_concatenate(rwljString a, rwljString b, rwljArena *arena)
 {
-    isize buf_len = a.len + b.len;
-    u8 *buf = rwlj_arena_alloc(arena, cast(usize)(buf_len));
-    if (buf == NULL) {
+    rwljSlice_U8 buf = rwlj_arena_alloc_slice(arena, a.len + b.len);
+    if (buf.data == NULL) {
         return STRING("");
     }
 
     isize i = 0;
     for (; i < a.len; i += 1) {
-        buf[i] = cast(u8) a.data[i];
+        buf.data[i] = cast(u8) a.data[i];
     }
-    for (isize j = 0; j < b.len && i < buf_len; j += 1, i += 1) {
-        buf[i] = cast(u8) b.data[j];
+    for (isize j = 0; j < b.len && i < buf.len; j += 1, i += 1) {
+        buf.data[i] = cast(u8) b.data[j];
     }
 
-    return rwlj_string_from_ptr(buf, 0, buf_len);
+    return rwlj_string_from_slice(&buf);
 }
 
 rwljString
@@ -2713,13 +4225,10 @@ rwlj_string_reverse(rwljString s, rwljArena *arena)
 char *
 rwlj_cstring_from_string(rwljString s, rwljArena *arena)
 {
-    usize buf_size = cast(usize) s.len + 1;
+    rwljSlice_U8 buf = rwlj_arena_alloc_slice(arena, cast(isize) s.len + 1);
+    rwlj_memory_copy(buf.data, s.data, cast(usize) s.len);
 
-    // NOTE: Alloc already memzeroes the buffer
-    u8 *buf = rwlj_arena_alloc(arena, buf_size);
-    rwlj_memory_copy(buf, s.data, buf_size - 1);
-
-    return cast(char *) buf;
+    return cast(char *) buf.data;
 }
 
 isize
@@ -2736,10 +4245,10 @@ rwlj_cstring_len(char const *string, isize max_len)
     return len;
 }
 
-// Formatting procudures
+// Conversion procudures
 
 isize
-rwlj_write_i64(rwljSlice_U8 buf, i64 number)
+rwlj_conv_string_from_i64(rwljSlice_U8 buf, i64 number)
 {
     i64 base = 10;
     isize bytes_written = 0;
@@ -2773,7 +4282,7 @@ rwlj_write_i64(rwljSlice_U8 buf, i64 number)
 }
 
 isize
-rwlj_write_u64(rwljSlice_U8 buf, u64 number, u8 fmt)
+rwlj_conv_string_from_u64(rwljSlice_U8 buf, u64 number, u8 fmt)
 {
     isize bytes_written = 0;
     usize base = 10;
@@ -3266,10 +4775,8 @@ __rwlj_lead_sign(u32 fl, char *sign)
     }
 }
 
-// TODO: suppress ASAN diagnostic
-
 isize
-rwlj_write_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision)
+rwlj_conv_string_from_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision)
 {
     persistent char hex[] = "0123456789abcdefxp";
     persistent char hexu[] = "0123456789ABCDEFXP";
@@ -3284,11 +4791,11 @@ rwlj_write_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision)
     switch (cast(enum rwljFloat_Class) rwlj_classify(number)) {
     case RWLJ_FLOAT_CLASS_INFINITY: {
         rwljString s = STRING("nan");
-        return rwlj_write_string(buf, s);
+        return rwlj_string_write(buf, s);
     }
     case RWLJ_FLOAT_CLASS_NAN: {
         rwljString s = STRING("inf");
-        return rwlj_write_string(buf, s);
+        return rwlj_string_write(buf, s);
     }
     case RWLJ_FLOAT_CLASS_SUBNORMAL:
     case RWLJ_FLOAT_CLASS_NORMAL:
@@ -4007,17 +5514,152 @@ rwlj_write_f64(rwljSlice_U8 buf, f64 number, u8 fmt, i64 precision)
     return cast(isize)(bf - cast(char *) buf.data);
 }
 
-isize
-rwlj_write_string(rwljSlice_U8 buf, rwljString str)
+i64
+rwlj_conv_i64_from_string(rwljString s, bool *ok)
 {
-    isize len = rwlj_min(buf.len, str.len);
-    if (len == 0 || buf.data == NULL || str.data == NULL) {
+    bool is_valid = true;
+
+    // Best effort in case the buffer value overflows i64
+    union {
+        i64 i;
+        u64 u;
+    } res = { 0 };
+    if (s.data == NULL || s.len == 0) {
         return 0;
     }
-    rwlj_memory_copy(buf.data, str.data, cast(usize) len);
 
-    return len;
+    rwljString num = s;
+    bool is_negative = false;
+    if (s.data[0] == '-') {
+        is_negative = true;
+        num.data = &num.data[1];
+        num.len -= 1;
+    }
+
+    usize mul = 1;
+    for (isize i = num.len - 1; i >= 0; i -= 1) {
+        u8 x = cast(u8) num.data[i];
+        if (!rwlj_is_digit(x)) {
+            is_valid = false;
+            break;
+        }
+
+        res.u += cast(usize)(x - '0') * mul;
+        mul *= 10;
+    }
+
+    if (ok != NULL) {
+        *ok = is_valid;
+    }
+
+    return is_negative ? -(res.i) : res.i;
 }
+
+u64
+rwlj_conv_u64_from_string(rwljString s, u8 fmt, bool *ok)
+{
+    bool is_valid = true;
+
+    if (s.data == NULL || s.len == 0) {
+        return 0;
+    }
+
+    u64 res = 0;
+    usize base = 10;
+    switch (fmt) {
+    case 'X':
+    case 'x':
+        base = 16;
+        break;
+    case 'o':
+        base = 7;
+        break;
+    case 'b':
+        base = 2;
+        break;
+    case 'u':
+    case 'd':
+        break;
+    default:
+        if (ok != NULL) {
+            *ok = false;
+        }
+        return 0;
+    }
+
+    usize mul = 1;
+    for (isize i = s.len - 1; i >= 0 && base != 16; i -= 1) {
+        u8 x = cast(u8) s.data[i];
+        if (!rwlj_is_digit(x)) {
+            is_valid = false;
+            break;
+        }
+
+        res += cast(usize)(x - '0') * mul;
+        mul *= base;
+    }
+    for (isize i = s.len - 1; i >= 0 && base == 16; i -= 1) {
+        u8 x = cast(u8) s.data[i];
+        if (!rwlj_is_digit_hex(x)) {
+            is_valid = false;
+            break;
+        }
+
+        u8 value = rwlj_is_alpha(x) ? cast(u8)(rwlj_to_lower(x) - 'a' + 10)
+                                    : cast(u8)(x - '0');
+        res += value * mul;
+        mul *= base;
+    }
+
+    if (ok != NULL) {
+        *ok = is_valid;
+    }
+
+    return res;
+}
+
+u64
+rwlj_conv_u64_from_string_prefix(rwljString s, bool *ok)
+{
+    if (s.data == NULL || s.len == 0) {
+        return 0;
+    }
+
+    u64 res = 0;
+    if (s.len > 2 && s.data[0] == '0' && !rwlj_is_digit(s.data[1])) {
+        u8 chr = cast(u8) s.data[1];
+        switch (chr) {
+        case 'x':
+        case 'X':
+        case 'o':
+        case 'b':
+            res = rwlj_conv_u64_from_string(rwlj_string(&s, 2, s.len), chr, ok);
+            break;
+        default:
+            if (ok != NULL) {
+                *ok = false;
+            }
+            return 0;
+        }
+    }
+
+    return res;
+}
+
+f64
+rwlj_conv_f64_from_string(rwljString s, bool *ok)
+{
+    rwlj_not_implemented();
+    rwlj_unused(ok);
+
+    if (s.data == NULL || s.len <= 0) {
+        return 0;
+    }
+
+    return 0;
+}
+
+// Formatting procedures
 
 // TODO: document each conversion specifier
 internal isize
@@ -4164,7 +5806,7 @@ __rwlj_bprintf_va(
                 continue;
             }
 
-            conv_bytes_written = rwlj_write_i64(conv, value.i);
+            conv_bytes_written = rwlj_conv_string_from_i64(conv, value.i);
 
             // Discard the sign, we'll put it ourselves
             if (value.i < 0) {
@@ -4199,7 +5841,7 @@ __rwlj_bprintf_va(
                 conv_bytes_written += 2;
             }
 
-            conv_bytes_written += rwlj_write_u64(
+            conv_bytes_written += rwlj_conv_string_from_u64(
                 cast(rwljSlice_U8)
                     rwlj_slice(&conv, conv_bytes_written, conv.len),
                 value.u,
@@ -4215,7 +5857,7 @@ __rwlj_bprintf_va(
         case 'e':
         case 'f':
             value.f = va_arg(ap, f64);
-            conv_bytes_written = rwlj_write_f64(
+            conv_bytes_written = rwlj_conv_string_from_f64(
                 conv, value.f, cast(u8) string[i], state.precision
             );
 
@@ -4229,7 +5871,7 @@ __rwlj_bprintf_va(
         case 'p': {
             void *addr = va_arg(ap, void *);
             if (addr == NULL) {
-                bytes_written += rwlj_write_string(
+                bytes_written += rwlj_string_write(
                     cast(rwljSlice_U8) rwlj_slice(&buf, bytes_written, buf.len),
                     STRING("<nil>")
                 );
@@ -4242,8 +5884,9 @@ __rwlj_bprintf_va(
             conv.data[0] = '0';
             conv.data[1] = ptr_fmt;
             conv_bytes_written += 2;
-            conv_bytes_written += rwlj_write_u64(
-                (rwljSlice_U8)rwlj_slice(&conv, conv_bytes_written, conv.len),
+            conv_bytes_written += rwlj_conv_string_from_u64(
+                cast(rwljSlice_U8)
+                    rwlj_slice(&conv, conv_bytes_written, conv.len),
                 value.u,
                 ptr_fmt
             );
@@ -4259,16 +5902,16 @@ __rwlj_bprintf_va(
             rwljString str = rwlj_string_from_ptr(
                 s, 0, rwlj_cstring_len(s, buf.len - bytes_written)
             );
-            bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), str
+            bytes_written += rwlj_string_write(
+                cast(rwljSlice_U8) rwlj_slice(&buf, bytes_written, buf.len), str
             );
 
             continue;
         }
         case 'S': {
             rwljString s = va_arg(ap, rwljString);
-            bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), s
+            bytes_written += rwlj_string_write(
+                cast(rwljSlice_U8) rwlj_slice(&buf, bytes_written, buf.len), s
             );
 
             continue;
@@ -4276,8 +5919,9 @@ __rwlj_bprintf_va(
         case 't': {
             rwljString boolean =
                 va_arg(ap, i32) ? STRING("true") : STRING("false");
-            bytes_written += rwlj_write_string(
-                (rwljSlice_U8)rwlj_slice(&buf, bytes_written, buf.len), boolean
+            bytes_written += rwlj_string_write(
+                cast(rwljSlice_U8) rwlj_slice(&buf, bytes_written, buf.len),
+                boolean
             );
 
             continue;
@@ -4370,7 +6014,9 @@ __rwlj_fprintf_va(rwljFile file, bool has_new_line, char const *fmt, va_list ap)
     rwljSlice_U8 slice = rwlj_slice_from_buf(buf);
     isize len = __rwlj_bprintf_va(slice, has_new_line, fmt, ap);
 
-    return rwlj_file_write(file, cast(rwljSlice_U8) rwlj_slice(&slice, 0, len));
+    return rwlj_file_write(
+        file, cast(rwljSlice_U8) rwlj_slice(&slice, 0, len), NULL
+    );
 }
 
 isize
@@ -4452,13 +6098,13 @@ rwlj_printfln(char const *fmt, ...)
 isize
 rwlj_bprint(rwljSlice_U8 buf, rwljString s)
 {
-    return rwlj_write_string(buf, s);
+    return rwlj_string_write(buf, s);
 }
 
 isize
 rwlj_bprintln(rwljSlice_U8 buf, rwljString s)
 {
-    isize bytes_written = rwlj_write_string(buf, s);
+    isize bytes_written = rwlj_string_write(buf, s);
     if (rwlj_slice_set(&buf, bytes_written, '\n')) {
         bytes_written += 1;
     }
@@ -4469,10 +6115,8 @@ rwlj_bprintln(rwljSlice_U8 buf, rwljString s)
 isize
 rwlj_fprint(rwljFile file, rwljString s)
 {
-    if (rwlj_file_write(
-            file,
-            cast(rwljSlice_U8) rwlj_slice_from_ptr(cast(u8 *) s.data, 0, s.len)
-        ) == -1) {
+    if (rwlj_file_write(file, rwlj_slice_from_string(&s, 0, s.len), NULL) ==
+        -1) {
         return -1;
     }
 
@@ -4488,9 +6132,7 @@ rwlj_fprintln(rwljFile file, rwljString s)
 
     rwljString newline = STRING("\n");
     if (rwlj_file_write(
-            file,
-            cast(rwljSlice_U8)
-                rwlj_slice_from_ptr(cast(u8 *) newline.data, 0, newline.len)
+            file, rwlj_slice_from_string(&newline, 0, newline.len), NULL
         ) == -1) {
         return -1;
     }
@@ -4540,10 +6182,8 @@ rwljString
 rwlj_string_builder_write_i64(rwljString_Builder *sb, i64 number)
 {
     isize start = sb->len;
-    sb->len += rwlj_write_i64(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
-        number
+    sb->len += rwlj_conv_string_from_i64(
+        rwlj_slice_from_string_builder(sb, start, sb->capacity), number
     );
 
     return rwlj_string_from_ptr(sb->buf, start, sb->len);
@@ -4553,11 +6193,8 @@ rwljString
 rwlj_string_builder_write_u64(rwljString_Builder *sb, u64 number, u8 fmt)
 {
     isize start = sb->len;
-    sb->len += rwlj_write_u64(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
-        number,
-        fmt
+    sb->len += rwlj_conv_string_from_u64(
+        rwlj_slice_from_string_builder(sb, start, sb->capacity), number, fmt
     );
 
     return rwlj_string_from_ptr(sb->buf, start, sb->len);
@@ -4572,9 +6209,8 @@ rwlj_string_builder_write_f64(
 )
 {
     isize start = sb->len;
-    sb->len += rwlj_write_f64(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
+    sb->len += rwlj_conv_string_from_f64(
+        rwlj_slice_from_string_builder(sb, start, sb->capacity),
         number,
         fmt,
         precision
@@ -4587,10 +6223,8 @@ rwljString
 rwlj_string_builder_write_string(rwljString_Builder *sb, rwljString s)
 {
     isize start = sb->len;
-    sb->len += rwlj_write_string(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
-        s
+    sb->len += rwlj_string_write(
+        rwlj_slice_from_string_builder(sb, start, sb->capacity), s
     );
 
     return rwlj_string_from_ptr(sb->buf, start, sb->len);
@@ -4623,11 +6257,7 @@ rwlj_sbprintf(rwljString_Builder *sb, char const *fmt, ...)
 
     va_start(ap, fmt);
     sb->len += __rwlj_bprintf_va(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
-        false,
-        fmt,
-        ap
+        rwlj_slice_from_string_builder(sb, start, sb->capacity), false, fmt, ap
     );
     va_end(ap);
 
@@ -4642,11 +6272,7 @@ rwlj_sbprintfln(rwljString_Builder *sb, char const *fmt, ...)
 
     va_start(ap, fmt);
     sb->len += __rwlj_bprintf_va(
-        cast(rwljSlice_U8)
-            rwlj_slice_from_ptr(cast(u8 *) sb->buf, start, sb->capacity),
-        true,
-        fmt,
-        ap
+        rwlj_slice_from_string_builder(sb, start, sb->capacity), true, fmt, ap
     );
     va_end(ap);
 
@@ -4692,7 +6318,7 @@ rwlj_time_now(void)
 #elif defined(CLOCK_MONOTONIC)
     id = CLOCK_MONOTONIC;
 #else
-    rwlj_panic(no_monotonic_clock);
+    rwlj_panic("No monotonic clock");
 #endif
 
     struct timespec timespec = { 0 };
@@ -4755,7 +6381,6 @@ rwlj_time_unix_now(void)
     return 0;
 }
 
-// TODO: Implement this
 rwljDuration
 rwlj_time_sleep(rwljDuration time)
 {
@@ -4812,10 +6437,19 @@ rwlj_time_unix_since(i64 t)
          loop = false,                                                         \
               success ? rwlj_no_op() : rwlj_println(STRING("FAILED")))
 
+#define rwlj_testing_printf_info_args(file, line, function)                    \
+    rwlj_printf("\t[%s:%d:%s()]: ", file, line, function)
+
 #define rwlj_testing_printf_info()                                             \
-    rwlj_printf("\t[%s:%d:%s()]: ", RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION)
+    rwlj_testing_printf_info_args(RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION)
 
 #define rwlj_testing_printf(...)                                               \
+    do {                                                                       \
+        rwlj_testing_printf_info();                                            \
+        rwlj_printf(__VA_ARGS__);                                              \
+    } while (false)
+
+#define rwlj_testing_printfln(...)                                             \
     do {                                                                       \
         rwlj_testing_printf_info();                                            \
         rwlj_printfln(__VA_ARGS__);                                            \
@@ -4824,14 +6458,23 @@ rwlj_time_unix_since(i64 t)
 #define rwlj_testing_expect(condition)                                         \
     do {                                                                       \
         if (!(condition)) {                                                    \
-            rwlj_testing_printf("Expected %s to be true", #condition);         \
+            rwlj_testing_printfln("Expected %s to be true", #condition);       \
             success = false;                                                   \
         }                                                                      \
     } while (false)
 
-// A lot of this mess is due to the fact that _Generic only accepts functions
-// and not macros (rightfully so, although it doesn't expand those that are
-// aliases)
+#define rwlj_testing_expectf(condition, ...)                                   \
+    do {                                                                       \
+        if (!(condition)) {                                                    \
+            rwlj_testing_printf("Expected %s to be true: ", #condition);       \
+            rwlj_printfln(__VA_ARGS__);                                        \
+            success = false;                                                   \
+        }                                                                      \
+    } while (false)
+
+// NOTE: Wrapping these procedures in macros is needed so that the __FILE__,
+// __LINE__ and __func__ macros resolve to their site of usage rather than to
+// the expect procedures
 bool
 __rwlj_testing_expect_value_i64(
     i64 value,
@@ -4842,8 +6485,8 @@ __rwlj_testing_expect_value_i64(
 )
 {
     if (value != expected) {
-        rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %ld, got %ld", expected, value);
+        rwlj_testing_printf_info_args(file, line, proc);
+        rwlj_printf("Expected %ld, got %ld", expected, value);
         return false;
     }
 
@@ -4865,8 +6508,8 @@ __rwlj_testing_expect_value_u64(
 )
 {
     if (value != expected) {
-        rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %lu, got %lu", expected, value);
+        rwlj_testing_printf_info_args(file, line, proc);
+        rwlj_printf("Expected %lu, got %lu", expected, value);
         return false;
     }
 
@@ -4888,8 +6531,8 @@ __rwlj_testing_expect_value_f64(
 )
 {
     if (value != expected) {
-        rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %f, got %f", expected, value);
+        rwlj_testing_printf_info_args(file, line, proc);
+        rwlj_printf("Expected %f, got %f", expected, value);
         return false;
     }
 
@@ -4911,8 +6554,8 @@ __rwlj_testing_expect_value_string(
 )
 {
     if (!rwlj_string_are_equal(value, expected)) {
-        rwlj_printf("\t[%s:%d:%s()]: ", file, line, proc);
-        rwlj_printfln("Expected %S, got %S", expected, value);
+        rwlj_testing_printf_info_args(file, line, proc);
+        rwlj_printf("Expected %S, got %S", expected, value);
         return false;
     }
 
@@ -4927,16 +6570,23 @@ __rwlj_testing_expect_value_string(
 #define rwlj_testing_expect_value_symbol(value, expected)                      \
     do {                                                                       \
         if (value != expected) {                                               \
-            rwlj_testing_printf("Expected %s, got %s", #expected, #value);     \
+            rwlj_testing_printfln("Expected %s, got %s", #expected, #value);   \
             success = false;                                                   \
         }                                                                      \
     } while (false)
 
 // clang-format off
-#define __rwlj_testing_expect_value(value, expected, file, line, proc)                    \
-    _Generic((value),                                                              \
+#define __rwlj_testing_expect_value(value, expected, file, line, proc)         \
+    _Generic((value),                                                          \
+    i8: __rwlj_testing_expect_value_i64,                                       \
+    i16: __rwlj_testing_expect_value_i64,                                      \
+    i32: __rwlj_testing_expect_value_i64,                                      \
     i64: __rwlj_testing_expect_value_i64,                                      \
+    u8: __rwlj_testing_expect_value_u64,                                       \
+    u16: __rwlj_testing_expect_value_u64,                                      \
+    u32: __rwlj_testing_expect_value_u64,                                      \
     u64: __rwlj_testing_expect_value_u64,                                      \
+    f32: __rwlj_testing_expect_value_f64,                                      \
     f64: __rwlj_testing_expect_value_f64,                                      \
     rwljString: __rwlj_testing_expect_value_string                             \
 )(value, expected, file, line, proc)
@@ -4947,8 +6597,25 @@ __rwlj_testing_expect_value_string(
         if (!__rwlj_testing_expect_value(                                      \
                 value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION           \
             )) {                                                               \
+            rwlj_println(STRING(""));                                          \
             success = false;                                                   \
         }                                                                      \
+    } while (false)
+
+#define rwlj_testing_expect_valuef(value, expected, ...)                       \
+    do {                                                                       \
+        if (!__rwlj_testing_expect_value(                                      \
+                value, expected, RWLJ_FILE, RWLJ_LINE, RWLJ_FUNCTION           \
+            )) {                                                               \
+            rwlj_printf(": ");                                                 \
+            rwlj_printfln(__VA_ARGS__);                                        \
+            success = false;                                                   \
+        }                                                                      \
+    } while (false)
+
+#define rwlj_testing_fail()                                                    \
+    do {                                                                       \
+        success = false;                                                       \
     } while (false)
 
 #endif // RWLJ_IMPLEMENTATION
